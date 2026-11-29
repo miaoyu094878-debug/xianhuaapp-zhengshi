@@ -2423,6 +2423,67 @@
     }
   }
 
+  // Voxtral TTS 3 单次合成长文本时，输出响度会随进度自然衰减（实测 30s 中性文本
+  // 尾部只剩头部的 ~25%）。这里按滑动窗口 p90 幅度估计“有声力度”，把衰减段抬回
+  // 到统一水平。对本来就平坦的音频增益≈1（近似幂等），对 <3s 短音频直接跳过。
+  // 不改音色、不改语速，只在解码后对样本做增益插值。
+  function normalizeVoiceLoudness(buf) {
+    try {
+      if (!buf || !buf.getChannelData || buf.length < 24000 * 3) return buf;
+      var sr = buf.sampleRate || 24000;
+      var chans = [];
+      for (var c0 = 0; c0 < buf.numberOfChannels; c0++) chans.push(buf.getChannelData(c0));
+      var data0 = chans[0];
+      var win = Math.floor(sr * 2), hop = Math.floor(sr * 0.5), stride = 16;
+      var centers = [], levels = [];
+      for (var s = 0; s + win <= buf.length; s += hop) {
+        var vals = [];
+        for (var i = s; i < s + win; i += stride) {
+          var a = Math.abs(data0[i]);
+          if (a > 0.002) vals.push(a);
+        }
+        var lvl = 0;
+        if (vals.length >= 16) {
+          vals.sort(function (x, y) { return x - y; });
+          lvl = vals[Math.floor(vals.length * 0.9)];
+        }
+        centers.push(s + (win >> 1));
+        levels.push(lvl);
+      }
+      if (centers.length < 3) return buf;
+      var valid = [];
+      for (var v = 0; v < levels.length; v++) if (levels[v] > 0.008) valid.push(levels[v]);
+      if (valid.length < 3) return buf;
+      valid.sort(function (x, y) { return x - y; });
+      var target = valid[Math.floor(valid.length * 0.8)];
+      var gains = [];
+      for (var g = 0; g < levels.length; g++) {
+        gains.push(levels[g] > 0.008 ? Math.min(4.0, target / levels[g]) : 1);
+      }
+      for (var k = 1; k < gains.length - 1; k++) {
+        gains[k] = (gains[k - 1] + 2 * gains[k] + gains[k + 1]) / 4;
+        if (gains[k] < 1) gains[k] = 1;
+      }
+      var p = 0;
+      for (var n = 0; n < buf.length; n++) {
+        while (p < centers.length - 2 && n > centers[p + 1]) p++;
+        var gain = gains[p];
+        var c1 = centers[p], c2 = centers[p + 1];
+        if (c2 > c1 && n >= c1) {
+          var t = (n - c1) / (c2 - c1);
+          if (t > 1) t = 1;
+          gain = gains[p] + (gains[p + 1] - gains[p]) * t;
+        }
+        if (gain > 1) {
+          for (var ch = 0; ch < chans.length; ch++) chans[ch][n] *= gain;
+        }
+      }
+    } catch (e) {
+      console.warn('normalizeVoiceLoudness failed', e);
+    }
+    return buf;
+  }
+
   async function fetchParagraphAudio(text, voiceName, mood) {
     if (!text || typeof text !== 'string') return null;
     var trimmed = text.trim();
@@ -2501,6 +2562,7 @@
         }
 
         if (audioBuf) {
+          normalizeVoiceLoudness(audioBuf);
           audioBuf = appendSilenceTail(audioBuf, 0.5);
           pcmAudioCache[key] = audioBuf;
           return audioBuf;
@@ -2544,6 +2606,7 @@
           wbuf = pcmToAudioBuffer(wa.audio, wa.sampleRate || 24000, fsState.audioCtx);
         }
         if (wbuf) {
+          normalizeVoiceLoudness(wbuf);
           fsState.pendingWholeBuf = appendSilenceTail(wbuf, 0.5);
           pcmAudioCache[vName + ':' + vMood + ':' + String(wa.text || '').trim()] = fsState.pendingWholeBuf;
         }
@@ -2568,7 +2631,10 @@
         } else {
           buf = pcmToAudioBuffer(a.audio, a.sampleRate || 24000, fsState.audioCtx);
         }
-        if (buf) pcmAudioCache[key] = appendSilenceTail(buf, 0.5);
+        if (buf) {
+          normalizeVoiceLoudness(buf);
+          pcmAudioCache[key] = appendSilenceTail(buf, 0.5);
+        }
       } catch (e) {
         console.warn('Journey audio preload failed on paragraph ' + (i + 1), e);
       }
@@ -3804,6 +3870,7 @@
       if (!ctx) return { buf: null, status: res.status, decodeError: true };
       try {
         var buf = await ctx.decodeAudioData(ab);
+        normalizeVoiceLoudness(buf);
         return { buf: buf, status: res.status };
       } catch (de) {
         console.warn('fetchVoiceSession decode failed:', de);
