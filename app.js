@@ -1612,7 +1612,7 @@
       if (isNaN(ambVolVal) || ambVolVal < 0) ambVolVal = 0.6;
 
       var fadeDuration = typeof fadeInSec === 'number' ? fadeInSec : FS_AMB_FADE_IN_SEC;
-      var targetGain = 0.22 * ambVolVal; // Audible and soothing ambient level
+      var targetGain = 0.165 * ambVolVal; // Audible and soothing ambient level (25% softer than 0.22)
 
       masterAmbGain.gain.setValueAtTime(0.0001, ctx.currentTime);
       masterAmbGain.gain.linearRampToValueAtTime(targetGain, ctx.currentTime + fadeDuration);
@@ -2050,7 +2050,7 @@
       if (isNaN(val)) val = 0.5;
       if (fsState.ambGainNode && fsState.audioCtx) {
         fsState.ambGainNode.gain.cancelScheduledValues(fsState.audioCtx.currentTime);
-        fsState.ambGainNode.gain.setValueAtTime(0.22 * val, fsState.audioCtx.currentTime);
+        fsState.ambGainNode.gain.setValueAtTime(0.165 * val, fsState.audioCtx.currentTime);
       }
     });
   }
