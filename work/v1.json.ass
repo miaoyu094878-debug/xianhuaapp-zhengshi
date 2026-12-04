@@ -1,0 +1,36 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 576
+PlayResY: 1024
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: CN,Noto Sans CJK SC,24,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0.6,0,1,2.6,0.8,2,24,24,264,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:01.54,CN,,0,0,0,,今晚睡前，请听完这段话
+Dialogue: 0,0:00:01.54,0:00:03.10,CN,,0,0,0,,看看明天会发生什么
+Dialogue: 0,0:00:03.10,0:00:05.04,CN,,0,0,0,,我已决定：我值得美好
+Dialogue: 0,0:00:05.04,0:00:07.32,CN,,0,0,0,,我已决定：光是存在就该有收入
+Dialogue: 0,0:00:07.32,0:00:09.26,CN,,0,0,0,,我不必辛苦努力才得到想要的
+Dialogue: 0,0:00:09.26,0:00:11.58,CN,,0,0,0,,它可以来得又快又轻松
+Dialogue: 0,0:00:11.58,0:00:14.32,CN,,0,0,0,,宇宙，让我看见能有多轻松
+Dialogue: 0,0:00:14.32,0:00:17.26,CN,,0,0,0,,让我看见想要的多快能到来
+Dialogue: 0,0:00:17.26,0:00:19.14,CN,,0,0,0,,我对此完全敞开、愿意接收
+Dialogue: 0,0:00:19.14,0:00:21.14,CN,,0,0,0,,我希望这周它就发生
+Dialogue: 0,0:00:21.14,0:00:22.94,CN,,0,0,0,,比我预期的更早发生
+Dialogue: 0,0:00:22.94,0:00:25.18,CN,,0,0,0,,我愿意它奇迹般地到来
+Dialogue: 0,0:00:25.18,0:00:26.86,CN,,0,0,0,,一切总是朝对我有利的方向发展
+Dialogue: 0,0:00:26.86,0:00:29.14,CN,,0,0,0,,无论当下看起来如何
+Dialogue: 0,0:00:29.14,0:00:30.80,CN,,0,0,0,,一切总是朝对我有利的方向发展
+Dialogue: 0,0:00:30.80,0:00:33.08,CN,,0,0,0,,无论当下看起来如何
+Dialogue: 0,0:00:33.08,0:00:35.12,CN,,0,0,0,,事情展开的方式让我太兴奋了
+Dialogue: 0,0:00:35.12,0:00:36.52,CN,,0,0,0,,因为我到处都看到征兆
+Dialogue: 0,0:00:36.52,0:00:39.04,CN,,0,0,0,,当我出于热爱而不是义务去做
+Dialogue: 0,0:00:39.04,0:00:41.16,CN,,0,0,0,,一切总是朝对我有利的方向发展
+Dialogue: 0,0:00:41.16,0:00:43.00,CN,,0,0,0,,如果你想超快地显化某件事
+Dialogue: 0,0:00:43.00,0:00:44.56,CN,,0,0,0,,去听我做的专属可视化音频
+Dialogue: 0,0:00:44.56,0:00:46.74,CN,,0,0,0,,在我的 App「Stella」里，\N关注我
