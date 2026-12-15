@@ -44,6 +44,9 @@
     color: rgba(232,238,232,.45);
   }
   #loading.gone { opacity: 0; pointer-events: none; }
+  #loading.failed { letter-spacing: .06em; text-align: center; line-height: 2; padding: 0 32px; }
+  #loading.failed b { display: block; font-size: 13px; letter-spacing: .16em; color: rgba(235,241,235,.82); margin-bottom: 8px; font-weight: 400; }
+  #loading.failed span { font-size: 11px; letter-spacing: .1em; color: rgba(235,241,235,.42); }
   @media (max-width: 640px) {
     .hud { padding: 18px 18px; }
     .title { font-size: 12px; letter-spacing: .3em; }
@@ -78,7 +81,16 @@
   THREE.ColorManagement.legacyMode = false;   // 十六进制颜色按 sRGB 正确转线性
 
   const canvas = document.getElementById('scene');
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  } catch (err) {
+    const el = document.getElementById('loading');
+    el.className = 'failed';
+    el.innerHTML = '<div><b>当前浏览器未能启用 WebGL</b>' +
+      '<span>这个 3D 庭院需要硬件加速。<br>请用 Chrome / Safari 打开本页，<br>或在浏览器设置中开启「使用硬件加速」。</span></div>';
+    return;
+  }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   renderer.outputEncoding = THREE.sRGBEncoding;
