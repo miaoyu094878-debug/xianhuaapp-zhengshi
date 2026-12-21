@@ -2301,7 +2301,7 @@
   // 才在 vision-video 被拦——既浪费成本又让用户觉得"做了半天才说要钱"。
   var PRO_GATED_ACTIONS = {
     'story': 'AI affirmations',
-    'journey': 'Living Reality — AI audio journeys',
+    'journey': 'Audio Studio — AI audio journeys',
     'voice': 'AI voice narration',
     'vision-photo': 'AI Vision photos',
     'vision-video': 'AI Vision videos',
@@ -3213,7 +3213,7 @@
     $('#fsForm').addEventListener('submit', async function (e) {
       e.preventDefault();
       // Gate: browsing is free, but generating voice requires an account
-      if (!requireLogin('Sign in to generate your Living Reality guided voice ✨')) return;
+      if (!requireLogin('Sign in to generate your Audio Studio guided voice ✨')) return;
       // 登录已确认，再校验输入：空输入时按钮点不亮，只在按钮旁弹轻提示
       var desire = $('#fsDesire').value.trim();
       if (!desire) {
