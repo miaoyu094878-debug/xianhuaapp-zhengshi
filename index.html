@@ -3470,7 +3470,7 @@ html[data-skin="soft"][data-theme] .aurora { filter: blur(118px); }
 html[data-skin="soft"][data-theme] ::selection { background: rgba(155,116,205,0.22); }
 
 /* ---------- 2. 页头 / 品牌 / 侧栏 ---------- */
-html[data-skin="soft"][data-theme] .app-header { padding: 18px 20px 8px; }
+html[data-skin="soft"][data-theme] .app-header { padding: 18px 20px 8px; padding-top: max(18px, env(safe-area-inset-top)); }
 html[data-skin="soft"][data-theme] .brand { gap: 8px; }
 html[data-skin="soft"][data-theme] .brand-logo {
   background: none !important; -webkit-background-clip: border-box; background-clip: border-box;
@@ -3504,7 +3504,7 @@ html[data-skin="soft"][data-theme] .header-profile {
 }
 html[data-skin="soft"][data-theme] .header-profile:hover { background: #fff; border-color: rgba(155,116,205,0.35); transform: translateY(-1px); box-shadow: 0 8px 20px rgba(126,92,168,0.14); }
 @media (max-width: 580px) {
-  html[data-skin="soft"][data-theme] .app-header { padding: 16px 18px 8px; }
+  html[data-skin="soft"][data-theme] .app-header { padding: 16px 18px 8px; padding-top: max(16px, env(safe-area-inset-top)); }
   html[data-skin="soft"][data-theme] .brand-name { font-size: 25px; letter-spacing: 0.1px; }
   html[data-skin="soft"][data-theme] .brand-logo { font-size: 17px; }
   html[data-skin="soft"][data-theme] .wallet-pill { height: 32px; padding: 0 11px; font-size: 11.5px; }
@@ -4023,7 +4023,7 @@ html[data-skin="soft"][data-theme] .legal-links a:hover { color: var(--accent); 
 }
 /* 超小屏（320~350px，如 iPhone SE 一代）：页头与首页紧凑排布，保证不换行、不被底栏遮挡 */
 @media (max-width: 350px) {
-  html[data-skin="soft"][data-theme] .app-header { padding: 14px 11px 6px; }
+  html[data-skin="soft"][data-theme] .app-header { padding: 14px 11px 6px; padding-top: max(14px, env(safe-area-inset-top)); }
   html[data-skin="soft"][data-theme] .brand { gap: 5px; }
   html[data-skin="soft"][data-theme] .brand-logo { font-size: 14px; }
   html[data-skin="soft"][data-theme] .brand-name { font-size: 22px; }
@@ -5889,7 +5889,7 @@ html.device-desktop #skinSheet { right: 26px; bottom: 76px; }
 
   </div>
 
-  <script src="app.js?v=20261225bg06" defer></script>
+  <script src="app.js?v=20261225bg07" defer></script>
 
   <!-- 空输入轻提示：点击空输入的生成按钮时，在按钮旁弹出，3 秒自动消失，点击可关闭 -->
   <div id="inputNudge" class="input-nudge hidden" role="status" aria-live="polite">
