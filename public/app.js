@@ -1569,6 +1569,9 @@
     bgResumeTimer: null,
     bgResumeTries: 0,
     bgResuming: false,
+    // 进度条拖动 / 暂停续播位置（0~1 的整段比例）
+    resumeFrac: 0,
+    seekDragging: false,
     bgCacheBuf: null,
     bgCacheGain: null,
     bgCacheUrl: null,
@@ -2596,12 +2599,14 @@
       if (playBtn) playBtn.textContent = 'Pause';
       if (orbPlay) orbPlay.classList.add('playing');
       if (stage) stage.classList.add('is-playing');
+      updateSeekUI(fsState.resumeFrac || 0, storyDurationSec(), true);
     } else {
       if (orbIcon) orbIcon.classList.remove('is-pause');
       if (playBtn) playBtn.textContent = 'Narrate';
       if (orbPlay) orbPlay.classList.remove('playing');
       if (stage) stage.classList.remove('is-playing');
       endStorySync();
+      updateSeekUI(fsState.resumeFrac || 0, storyDurationSec(), true);
     }
     updateSvPlayingUI();
   }
@@ -2760,6 +2765,9 @@
     var c = null;
     try { c = S.clock(); } catch (e) { c = null; }
     if (!c || !(c.duration > 0) || !(c.elapsed >= 0)) return;
+    if (!fsState.seekDragging) {
+      updateSeekUI(Math.max(0, Math.min(1, c.elapsed / c.duration)), c.duration, false);
+    }
     var segs = fsState.syncSegs;
     if (!segs || !segs.length) return;
     var f = c.elapsed / c.duration;
@@ -2813,6 +2821,123 @@
     var card = $('#fsStoryCard');
     if (card) card.classList.remove('sync-on');
   }
+
+  // ══════════════════════════════════════════════════════════
+  // 可拖动进度条：手动拉进度跳转，暂停后从当前位置继续
+  // ══════════════════════════════════════════════════════════
+  function formatSeekTime(sec) {
+    if (!isFinite(sec) || sec < 0) sec = 0;
+    var total = Math.floor(sec);
+    var m = Math.floor(total / 60), s = total % 60;
+    return m + ':' + (s < 10 ? '0' : '') + s;
+  }
+  function storyDurationSec() {
+    if (fsState.wholeStoryBuf && fsState.wholeStoryBuf.duration > 0) return fsState.wholeStoryBuf.duration;
+    var a = fsState.bgAudio;
+    if (a && isFinite(a.duration) && a.duration > 0) return a.duration;
+    return 0;
+  }
+  function updateSeekUI(frac, duration, force) {
+    var wrap = $('#fsSeekWrap');
+    var el = $('#fsSeek');
+    if (!wrap || !el) return;
+    if (!(duration > 0)) duration = storyDurationSec();
+    var hasAudio = !!(fsState.wholeStoryBuf || fsState.pendingWholeBuf);
+    wrap.classList.toggle('hidden', !(hasAudio && duration > 0));
+    if (!(duration > 0)) return;
+    var durEl = $('#fsSeekDur');
+    if (durEl) durEl.textContent = formatSeekTime(duration);
+    if (fsState.seekDragging && !force) return;
+    if (!(frac >= 0)) frac = 0;
+    if (frac > 1) frac = 1;
+    var val = Math.round(frac * 1000);
+    if (Number(el.value) !== val) el.value = val;
+    if (el.style && el.style.setProperty) el.style.setProperty('--seek-pct', (frac * 100).toFixed(2) + '%');
+    var curEl = $('#fsSeekCur');
+    if (curEl) curEl.textContent = formatSeekTime(duration * frac);
+  }
+  function getStoryFractionNow() {
+    var a = fsState.bgAudio;
+    if (fsState.bgAudioMode && a && a.duration > 0 && isFinite(a.duration)) {
+      return Math.max(0, Math.min(1, (a.currentTime || 0) / a.duration));
+    }
+    var S = fsState.sync;
+    if (S && S.active && S.clock) {
+      var c = null;
+      try { c = S.clock(); } catch (e) { c = null; }
+      if (c && c.duration > 0) return Math.max(0, Math.min(1, c.elapsed / c.duration));
+    }
+    return null;
+  }
+  function seekWholeStory(frac) {
+    if (!(frac >= 0)) frac = 0;
+    if (frac > 1) frac = 1;
+    var dur = storyDurationSec();
+    if (!fsState.isPlaying) {
+      fsState.resumeFrac = frac;
+      updateSeekUI(frac, dur, true);
+      return;
+    }
+    var a = fsState.bgAudio;
+    if (fsState.bgAudioMode && a && isFinite(a.duration) && a.duration > 0) {
+      try { a.currentTime = Math.min(Math.max(0, a.duration - 0.08), frac * a.duration); } catch (e) {}
+      fsState.resumeFrac = frac;
+      tickStorySync();
+      updateSeekUI(frac, dur, true);
+      return;
+    }
+    if (fsState.wholeStoryBuf) {
+      var voiceVolVal = parseFloat($('#fsVoiceVol') ? $('#fsVoiceVol').value : 1.0);
+      if (isNaN(voiceVolVal) || voiceVolVal < 0) voiceVolVal = 1.0;
+      var speedVal = parseFloat($('#fsSpeed') ? $('#fsSpeed').value : 0.95);
+      if (isNaN(speedVal) || speedVal <= 0) speedVal = 0.95;
+      fsState.resumeFrac = frac;
+      playWholeStoryWebAudio(fsState.wholeStoryBuf, voiceVolVal, speedVal, frac);
+      tickStorySync();
+      updateSeekUI(frac, dur, true);
+    }
+  }
+
+  // 进度条交互：拖动时不跟自动刷新打架（seekDragging），松手才正式跳转。
+  // <audio> 模式拖动过程中实时定位（便宜）；Web Audio 模式松手时重建音源。
+  (function () {
+    var el = $('#fsSeek');
+    if (!el) return;
+    function fracOf() {
+      var v = Number(el.value);
+      if (!isFinite(v)) return 0;
+      return Math.max(0, Math.min(1, v / 1000));
+    }
+    function onStart() { fsState.seekDragging = true; }
+    function onInput() {
+      var frac = fracOf();
+      var dur = storyDurationSec();
+      if (fsState.isPlaying && fsState.bgAudioMode) {
+        var a = fsState.bgAudio;
+        if (a && isFinite(a.duration) && a.duration > 0) {
+          try { a.currentTime = Math.min(Math.max(0, a.duration - 0.08), frac * a.duration); } catch (e) {}
+        }
+        tickStorySync();
+      } else if (!fsState.isPlaying) {
+        fsState.resumeFrac = frac;
+      }
+      if (el.style && el.style.setProperty) el.style.setProperty('--seek-pct', (frac * 100).toFixed(2) + '%');
+      var curEl = $('#fsSeekCur');
+      if (curEl) curEl.textContent = formatSeekTime(dur * frac);
+    }
+    function onCommit() {
+      if (!fsState.seekDragging) return;
+      fsState.seekDragging = false;
+      seekWholeStory(fracOf());
+    }
+    el.addEventListener('pointerdown', onStart);
+    el.addEventListener('touchstart', onStart, { passive: true });
+    el.addEventListener('input', onInput);
+    el.addEventListener('change', onCommit);
+    el.addEventListener('pointerup', onCommit);
+    el.addEventListener('touchend', function () { setTimeout(onCommit, 0); });
+    el.addEventListener('touchcancel', function () { fsState.seekDragging = false; });
+  })();
 
   // Web Speech 兜底：无真实音频时钟，按字数估算朗读时长来推进逐句字幕
   function estimateSpeechDuration(text, speed) {
@@ -3503,6 +3628,7 @@
   // Start / Resume Playback
   function playFsManifestation(fromBeginning) {
     if (!fsState.storyData) return;
+    if (fromBeginning) fsState.resumeFrac = 0;
 
     // 在用户点击的同一瞬间解锁音频引擎（iOS 必须），避免后续异步起播被挂起
     unlockFsAudio();
@@ -3545,6 +3671,10 @@
 
   function pauseFsManifestation() {
     var wasBg = fsState.bgAudioMode;
+    if (fsState.wholeStoryBuf || fsState.bgAudioMode) {
+      var fracNow = getStoryFractionNow();
+      if (fracNow != null) fsState.resumeFrac = fracNow;
+    }
     fsState.isPlaying = false;
     stopBgPlayback();
     if (wasBg) setBgMediaSession('', 'paused');
@@ -3557,7 +3687,7 @@
       fsState.outroTimer = null;
     }
     if (fsState.currentAudioSource) {
-      try { fsState.currentAudioSource.stop(); } catch (e) {}
+      try { fsState.currentAudioSource.onended = null; fsState.currentAudioSource.stop(); } catch (e) {}
       fsState.currentAudioSource = null;
     }
     if ('speechSynthesis' in window) {
@@ -3572,6 +3702,8 @@
     var wasBg = fsState.bgAudioMode;
     fsState.isPlaying = false;
     fsState.activeParagraphIdx = 0;
+    fsState.resumeFrac = 0;
+    fsState.seekDragging = false;
     stopBgPlayback();
     if (wasBg) setBgMediaSession('', 'none');
     if (fsState.preludeTimer) {
@@ -3583,7 +3715,7 @@
       fsState.outroTimer = null;
     }
     if (fsState.currentAudioSource) {
-      try { fsState.currentAudioSource.stop(); } catch (e) {}
+      try { fsState.currentAudioSource.onended = null; fsState.currentAudioSource.stop(); } catch (e) {}
       fsState.currentAudioSource = null;
     }
     if ('speechSynthesis' in window) {
@@ -3668,9 +3800,11 @@
   }
 
   // Play a single recorded whole-story audio buffer (from cache), then upload-can
-  function playWholeStory(buf, fsKey) {
+  function playWholeStory(buf, fsKey, startFracArg) {
     unlockFsAudio();
     var freq = $('#fsFreq') ? $('#fsFreq').value : '528';
+    var startFrac = (typeof startFracArg === 'number') ? startFracArg : (fsState.resumeFrac || 0);
+    if (!(startFrac >= 0) || startFrac >= 1) startFrac = 0;
     // 记住这份整段录音，供后续大播放按钮直接重播
     fsState.wholeStoryBuf = buf || null;
     fsState.wholeStoryKey = fsKey || null;
@@ -3687,7 +3821,10 @@
     startFsAmbient(freq, FS_AMB_FADE_IN_SEC);
     fsState.isPlaying = true;
     fsState.playingKey = fsKey || null;
+    fsState.resumeFrac = startFrac;
+    fsState.seekDragging = false;
     updateFsPlaybackUI(true);
+    updateSeekUI(startFrac, storyDurationSec(), true);
     // 进入逐句同步模式：播放期间只显示当前一句，随音频进度自动切换
     var allSegs = ensureSyncSegments();
     if (allSegs.length) {
@@ -3702,14 +3839,14 @@
     if (isNaN(speedVal) || speedVal <= 0) speedVal = 0.95;
 
     // 首选：<audio> 媒体元素播放整段录音 → iPhone 切到别的 App / 锁屏后也能继续听
-    if (playWholeStoryBg(buf, voiceVolVal, speedVal)) return;
+    if (playWholeStoryBg(buf, voiceVolVal, speedVal, startFrac)) return;
     // 兜底：沿用原来的 Web Audio 播放（前台可听；后台会被 iOS 挂起）
-    playWholeStoryWebAudio(buf, voiceVolVal, speedVal);
+    playWholeStoryWebAudio(buf, voiceVolVal, speedVal, startFrac);
   }
 
   // 把整段录音编码成 WAV blob，交给 <audio> 播放。
   // 返回 true 表示已发起媒体播放；若被自动播放策略拦下，promise 会回退 Web Audio。
-  function playWholeStoryBg(buf, voiceVolVal, speedVal) {
+  function playWholeStoryBg(buf, voiceVolVal, speedVal, startFrac) {
     try {
       if (typeof Audio === 'undefined' || typeof URL === 'undefined' || !URL.createObjectURL || typeof Blob === 'undefined') return false;
       claimPlaybackAudioSession();
@@ -3723,6 +3860,7 @@
       }
       fsState.bgResuming = false;
       fsState.bgResumeTries = 0;
+      var startFracSafe = (typeof startFrac === 'number' && startFrac > 0 && startFrac < 1) ? startFrac : 0;
       // 作废进行中的静音解锁尝试：接下来换正式音源
       fsState.bgUnlockTry = (fsState.bgUnlockTry || 0) + 1;
       fsState.bgUnlockPending = false;
@@ -3750,11 +3888,36 @@
       try { a.playbackRate = speedVal; } catch (e) {}
       try { a.preservesPitch = true; a.mozPreservesPitch = true; a.webkitPreservesPitch = true; } catch (e) {}
 
+      // 从暂停位置续播 / 指定位置起播：等音频元数据就绪后把播放头拨到目标位置
+      if (startFracSafe > 0) {
+        var posApplied = false;
+        var applyStartPos = function () {
+          if (posApplied || token !== fsState.bgToken) return;
+          try {
+            var dur = a.duration;
+            if (isFinite(dur) && dur > 0) {
+              a.currentTime = Math.min(Math.max(0, dur - 0.08), startFracSafe * dur);
+              posApplied = true;
+            }
+          } catch (e) {}
+        };
+        var onMetaForSeek = function () {
+          a.removeEventListener('loadedmetadata', onMetaForSeek);
+          applyStartPos();
+        };
+        a.addEventListener('loadedmetadata', onMetaForSeek);
+        setTimeout(function () {
+          a.removeEventListener('loadedmetadata', onMetaForSeek);
+          applyStartPos();
+        }, 700);
+      }
+
       a.onended = function () {
         if (token !== fsState.bgToken) return;
         if (!fsState.isPlaying) return;
         fsState.bgAudioMode = false;
         fsState.isPlaying = false;
+        fsState.resumeFrac = 0;
         fsState.activeParagraphIdx = 0;
         updateSvPlayingUI();
         setBgMediaSession('', 'none');
@@ -3786,7 +3949,7 @@
           // 自动播放被拦（多发生在生成结束后的自动起播）：回退 Web Audio，保证前台有声音
           fsState.bgAudioMode = false;
           setBgMediaSession('', 'none');
-          playWholeStoryWebAudio(buf, voiceVolVal, speedVal);
+          playWholeStoryWebAudio(buf, voiceVolVal, speedVal, startFracSafe);
         });
       }
       return true;
@@ -3798,9 +3961,19 @@
   }
 
   // 原有的 Web Audio 播放（前台播放 / 后台媒体播放被拦时的兜底）
-  function playWholeStoryWebAudio(buf, voiceVolVal, speedVal) {
+  // startFrac：0~1 起播位置（暂停续播 / 拖动进度条跳转）
+  function playWholeStoryWebAudio(buf, voiceVolVal, speedVal, startFrac) {
     var ctx = getFsAudioCtx();
     if (!ctx) return;
+    if (fsState.currentAudioSource) {
+      try { fsState.currentAudioSource.onended = null; fsState.currentAudioSource.stop(); } catch (e) {}
+      fsState.currentAudioSource = null;
+    }
+    var startFracSafe = (typeof startFrac === 'number' && startFrac > 0 && startFrac < 1) ? startFrac : 0;
+    var offsetSec = 0;
+    if (startFracSafe > 0 && buf && buf.duration > 0) {
+      offsetSec = Math.min(Math.max(0, buf.duration - 0.08), startFracSafe * buf.duration);
+    }
     var source = ctx.createBufferSource();
     source.buffer = buf;
     var voiceGain = ctx.createGain();
@@ -3817,6 +3990,7 @@
     source.onended = function () {
       if (!fsState.isPlaying) return;
       fsState.isPlaying = false;
+      fsState.resumeFrac = 0;
       fsState.activeParagraphIdx = 0;
       updateSvPlayingUI();
       var badge = $('#fsVoiceStatusBadge');
@@ -3827,11 +4001,13 @@
         if (badge) badge.textContent = '✨ Narration complete (click to replay)';
       }, 3000);
     };
-    var startAt = ctx.currentTime + FS_AMB_PRELUDE_MS / 1000;
-    source.start(startAt);
+    // 从中间续播/跳转时不再等 2 秒环境音前奏，直接开口
+    var preludeSec = offsetSec > 0 ? 0 : (FS_AMB_PRELUDE_MS / 1000);
+    var startAt = ctx.currentTime + preludeSec;
+    source.start(startAt, offsetSec);
     // 逐句字幕时钟：按 Web Audio 播放头换算已播时长（受倍速影响）
     var waClock = function () {
-      return { elapsed: Math.max(0, (ctx.currentTime - startAt) * speedVal), duration: buf.duration };
+      return { elapsed: Math.min(buf.duration, offsetSec + Math.max(0, (ctx.currentTime - startAt) * speedVal)), duration: buf.duration };
     };
     if (fsState.sync.active) {
       fsState.sync.clock = waClock;
