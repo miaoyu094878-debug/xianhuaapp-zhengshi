@@ -2669,27 +2669,97 @@
     return out.length ? out : [text];
   }
 
-  function splitLongStorySentence(sent) {
-    if (speechWeight(sent) <= 34) return [sent];
-    var parts = sent.match(/[^，,、：:]+[，,、：:]?\s*/g) || [sent];
-    var out = [], cur = '';
-    parts.forEach(function (p) {
-      if (!p || !p.trim()) return;
-      if (cur && speechWeight(cur + p) > 34) { out.push(cur.trim()); cur = p; }
-      else cur += p;
+  // 字幕每段的显示宽度估算（全角字 1 单位；英文大写约 0.62、小写/数字约 0.52、空格 0.28）
+  function captionUnits(s) {
+    var u = 0, chars = Array.from(String(s || ''));
+    for (var i = 0; i < chars.length; i++) {
+      var ch = chars[i];
+      if (/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(ch)) u += 1;
+      else if (/\s/.test(ch)) u += 0.28;
+      else if (/[A-Z]/.test(ch)) u += 0.62;
+      else u += 0.52;
+    }
+    return u;
+  }
+
+  // 当前播放卡片里「最多两行」能容纳多少字宽单位（不读取内联字号，避免自适应缩放后反复重分段）
+  function captionCapacity() {
+    var w = 0;
+    try {
+      var card = document.getElementById('fsStoryCard');
+      if (card && card.clientWidth > 0) {
+        var cs = getComputedStyle(card);
+        w = card.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+        var syncBox = document.querySelector('.fs-story-sync');
+        if (syncBox) {
+          var ss = getComputedStyle(syncBox);
+          w -= (parseFloat(ss.paddingLeft) || 0) + (parseFloat(ss.paddingRight) || 0);
+        } else {
+          w -= 16; // 预估同步字幕左右内边距
+        }
+      }
+    } catch (e) {}
+    if (!(w > 0)) w = 274;
+    var baseFs = 18;
+    try { baseFs = document.documentElement.getAttribute('data-skin') === 'soft' ? 18 : 17; } catch (e) {}
+    if (!(baseFs > 0)) baseFs = 18;
+    return Math.max(16, Math.floor((w / baseFs) * 2 * 0.94));
+  }
+
+  // 把一句拆成若干「最多两行」的字幕段：先按标点分小句，小句还超长再按词/字拆，合并到容量以内
+  function splitLongStorySentence(sent, maxUnits) {
+    var cap = maxUnits > 0 ? maxUnits : captionCapacity();
+    var s = String(sent || '').trim();
+    if (!s) return [];
+    if (captionUnits(s) <= cap) return [s];
+    var raws = s.match(/[^，,、：:；;]+[，,、：:；;]*/g) || [s];
+    var pieces = [];
+    raws.forEach(function (r) {
+      r = r.trim();
+      if (!r) return;
+      if (captionUnits(r) <= cap) { pieces.push(r); return; }
+      // 有空格就按词拆（英文）；整块没有空格（英文超长词 / 无标点中文）留给下面按字硬切
+      if (/\s/.test(r)) r.split(/\s+/).forEach(function (t) { if (t) pieces.push(t); });
+      else pieces.push(r);
     });
-    if (cur.trim()) out.push(cur.trim());
-    return out.length ? out : [sent];
+    var out = [], cur = '';
+    function join(a, b) {
+      if (!a) return b;
+      if (!b) return a;
+      var prev = a.slice(-1), next = b.charAt(0);
+      if (/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af，。！？、；：…）】》」』”]/.test(prev)) return a + b;
+      if (/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af（【《「『“]/.test(next)) return a + b;
+      return a + ' ' + b;
+    }
+    pieces.forEach(function (p) {
+      if (captionUnits(p) > cap) {
+        // 极端长块（整个小句没有标点/空格）：按字硬切，切出的部分直接成段，不再插空格
+        if (cur) { out.push(cur); cur = ''; }
+        var buf = '';
+        Array.from(p).forEach(function (ch) {
+          if (buf && captionUnits(buf + ch) > cap) { out.push(buf); buf = ch; }
+          else buf += ch;
+        });
+        if (buf) cur = buf;
+        return;
+      }
+      var trial = join(cur, p);
+      if (cur && captionUnits(trial) > cap) { out.push(cur); cur = p; }
+      else cur = trial;
+    });
+    if (cur) out.push(cur);
+    return out.length ? out : [s];
   }
 
   function buildStorySyncSegments(paragraphs) {
     var segs = [], total = 0, ranges = {};
+    var capUnits = captionCapacity();
     (paragraphs || []).forEach(function (para, pIdx) {
       var text = String(para || '').trim();
       if (!text) return;
       var chunks = [];
       splitStorySentences(text).forEach(function (sent) {
-        splitLongStorySentence(sent).forEach(function (c) { if (c && c.trim()) chunks.push(c.trim()); });
+        splitLongStorySentence(sent, capUnits).forEach(function (c) { if (c && c.trim()) chunks.push(c.trim()); });
       });
       if (!chunks.length) chunks = [text];
       chunks.forEach(function (c, ci) {
@@ -2710,7 +2780,7 @@
 
   function ensureSyncSegments() {
     var paras = fsState.paragraphs || [];
-    var sig = paras.join('\u241E');
+    var sig = paras.join('\u241E') + '@' + captionCapacity();
     if (fsState.syncSig === sig && fsState.syncSegs) return fsState.syncSegs;
     fsState.syncSig = sig;
     fsState.syncSegs = buildStorySyncSegments(paras);
@@ -2749,6 +2819,17 @@
     var txtEl = document.getElementById('fsStorySyncText');
     if (txtEl && (force || txtEl.textContent !== seg.text)) {
       txtEl.textContent = seg.text;
+      txtEl.style.fontSize = '';
+      // 最多两行：分段后仍超长（超窄屏 / 超长单词）时略微缩小字号，直到完整放进两行
+      try {
+        var guard = 0;
+        while (txtEl.scrollHeight > txtEl.clientHeight + 2 && guard < 12) {
+          var curFs = parseFloat(getComputedStyle(txtEl).fontSize) || 18;
+          if (curFs <= 14) break;
+          txtEl.style.fontSize = Math.max(14, curFs - 0.5) + 'px';
+          guard++;
+        }
+      } catch (e) {}
       txtEl.classList.remove('enter');
       void txtEl.offsetWidth;
       txtEl.classList.add('enter');

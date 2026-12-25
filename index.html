@@ -3310,7 +3310,7 @@ html.device-desktop #tab-goals .form-card, html.device-desktop #tab-future .form
   text-shadow: 0 0 12px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 /* 逐句同步字幕：播放时只显示当前一句（减轻整篇阅读压力） */
-.fs-story-sync { display: none; flex-direction: column; justify-content: center; min-height: 148px; padding: 4px 2px; }
+.fs-story-sync { display: none; flex-direction: column; justify-content: center; min-height: 112px; padding: 4px 2px; }
 .fs-story-card.sync-on { overflow: hidden; max-height: none; }
 .fs-story-card.sync-on #fsStoryBody { display: none; }
 .fs-story-card.sync-on .fs-story-sync { display: flex; }
@@ -3318,6 +3318,8 @@ html.device-desktop #tab-goals .form-card, html.device-desktop #tab-future .form
   font-size: 17px; line-height: 1.8; font-weight: 500; color: var(--text);
   text-align: center; letter-spacing: 0.2px; word-break: break-word;
   text-shadow: 0 0 18px color-mix(in srgb, var(--accent) 28%, transparent);
+  /* 每段字幕最多两行，超出才省略（正常已由分段控制在两行内） */
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
 }
 .fs-sync-text.enter { animation: fsSyncIn 0.34s ease both; }
 @keyframes fsSyncIn {
@@ -3884,7 +3886,7 @@ html[data-skin="soft"][data-theme] .fs-story-card {
 }
 html[data-skin="soft"][data-theme] .fs-story-p.current-reading { color: var(--text); font-weight: 500; text-shadow: none; }
 html[data-skin="soft"][data-theme] .fs-story-p { margin-bottom: 15px; }
-html[data-skin="soft"][data-theme] .fs-story-sync { min-height: 164px; padding: 6px 6px 4px; }
+html[data-skin="soft"][data-theme] .fs-story-sync { min-height: 132px; padding: 6px 6px 4px; }
 html[data-skin="soft"][data-theme] .fs-story-sync::before {
   content: '✦'; display: block; margin-bottom: 10px;
   font-size: 11px; line-height: 1; color: var(--accent); opacity: 0.55; letter-spacing: 0;
@@ -5889,7 +5891,7 @@ html.device-desktop #skinSheet { right: 26px; bottom: 76px; }
 
   </div>
 
-  <script src="app.js?v=20261225bg07" defer></script>
+  <script src="app.js?v=20261225caption01" defer></script>
 
   <!-- 空输入轻提示：点击空输入的生成按钮时，在按钮旁弹出，3 秒自动消失，点击可关闭 -->
   <div id="inputNudge" class="input-nudge hidden" role="status" aria-live="polite">
