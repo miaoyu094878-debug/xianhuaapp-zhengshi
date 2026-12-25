@@ -9994,3 +9994,121 @@
     } else { legacyCopy(); }
   });
 })();
+
+/* ══════════════════════════════════════════════════════════════
+   界面皮肤切换（独立模块）
+   - 默认：柔光星梦（data-skin="soft"）；可随时切回经典彩虹（data-skin="classic"）
+   - 只改 <html data-skin> 与 localStorage，不动任何业务数据/播放/登录逻辑
+   - 移除皮肤：删除 index.html 中 skinBoot / skinSoftStyles / skinSwitchStyles 与本段即可
+   ══════════════════════════════════════════════════════════════ */
+(function initSkinSwitcher() {
+  var KEY = 'alyema_skin_v1';
+  var root = document.documentElement;
+  var LABELS = { soft: '柔光 · Soft', classic: '经典 · Classic' };
+  var SHEET_HTML =
+    '<div class="sk-head">' +
+      '<div class="sk-title">界面皮肤</div>' +
+      '<div class="sk-sub">Appearance · 随时切换对比，选你更喜欢的那个</div>' +
+    '</div>' +
+    '<button type="button" class="sk-opt" data-skin-opt="soft" role="radio" aria-checked="false">' +
+      '<span class="sk-swatch soft" aria-hidden="true"></span>' +
+      '<span class="sk-info"><span class="sk-name">柔光星梦 <span class="sk-tag">NEW</span></span>' +
+      '<span class="sk-desc">Soft Aurora · 奶油粉紫</span></span>' +
+      '<span class="sk-check" aria-hidden="true">✓</span>' +
+    '</button>' +
+    '<button type="button" class="sk-opt" data-skin-opt="classic" role="radio" aria-checked="false">' +
+      '<span class="sk-swatch classic" aria-hidden="true"></span>' +
+      '<span class="sk-info"><span class="sk-name">经典彩虹</span>' +
+      '<span class="sk-desc">Classic Prism · 原版界面不变</span></span>' +
+      '<span class="sk-check" aria-hidden="true">✓</span>' +
+    '</button>';
+
+  function normalize(v) { return v === 'classic' ? 'classic' : 'soft'; }
+  function current() { return normalize(root.getAttribute('data-skin')); }
+
+  function syncUI(skin) {
+    var fab = document.getElementById('skinFab');
+    if (fab) {
+      var lbl = fab.querySelector('.sk-label');
+      if (lbl) lbl.textContent = LABELS[skin];
+      fab.setAttribute('aria-label', '切换界面皮肤，当前：' + LABELS[skin]);
+    }
+    var opts = document.querySelectorAll('#skinSheet .sk-opt');
+    for (var i = 0; i < opts.length; i++) {
+      var on = opts[i].getAttribute('data-skin-opt') === skin;
+      opts[i].classList.toggle('active', on);
+      opts[i].setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+  }
+
+  function applySkin(value, persist) {
+    var skin = normalize(value);
+    root.setAttribute('data-skin', skin);
+    if (persist) { try { localStorage.setItem(KEY, skin); } catch (e) {} }
+    try {
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', skin === 'soft' ? '#fbf7ff' : '#120022');
+    } catch (e) {}
+    syncUI(skin);
+    return skin;
+  }
+
+  function setOpen(open) {
+    var fab = document.getElementById('skinFab');
+    var sheet = document.getElementById('skinSheet');
+    if (!fab || !sheet) return;
+    sheet.classList.toggle('open', !!open);
+    fab.classList.toggle('open', !!open);
+    fab.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  function mount() {
+    if (document.getElementById('skinFab')) return;
+    var fab = document.createElement('button');
+    fab.id = 'skinFab';
+    fab.type = 'button';
+    fab.setAttribute('aria-haspopup', 'dialog');
+    fab.setAttribute('aria-expanded', 'false');
+    fab.innerHTML = '<span class="sk-dot" aria-hidden="true"></span><span class="sk-label"></span><span class="sk-arrow" aria-hidden="true">▴</span>';
+    fab.setAttribute('title', '切换界面皮肤 / Switch appearance');
+    // 手机端放进页头（圆形小按钮，不与正文/底部栏重叠）；桌面端用样式固定到右下角
+    var host = document.querySelector('.header-actions') || document.body;
+    host.insertBefore(fab, host.firstChild);
+
+    var sheet = document.createElement('div');
+    sheet.id = 'skinSheet';
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-label', '界面皮肤');
+    sheet.innerHTML = SHEET_HTML;
+    document.body.appendChild(sheet);
+
+    // 初始状态（若无 localStorage 且页面尚未标记，则默认柔光）
+    applySkin(current(), false);
+
+    fab.addEventListener('click', function (e) {
+      e.stopPropagation();
+      setOpen(!sheet.classList.contains('open'));
+    });
+    sheet.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var t = e.target;
+      var opt = t && t.closest ? t.closest('.sk-opt') : null;
+      if (!opt) return;
+      applySkin(opt.getAttribute('data-skin-opt'), true);
+      setTimeout(function () { setOpen(false); }, 140);
+    });
+    document.addEventListener('click', function () { setOpen(false); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') setOpen(false); });
+  }
+
+  // 供验收测试读取当前皮肤（不影响业务）
+  window.AlyemaSkin = {
+    get: current,
+    set: function (v) { return applySkin(v, true); },
+    open: function () { setOpen(true); },
+    close: function () { setOpen(false); }
+  };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
+  else mount();
+})();
