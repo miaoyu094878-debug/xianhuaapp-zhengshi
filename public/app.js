@@ -1561,16 +1561,90 @@
     pendingWholeBuf: null
   };
 
+  // ── 音频引擎（全局唯一）──────────────────────────────────────────────
+  // iOS Safari 规定：AudioContext 必须在用户「手指触摸/点击」的同一瞬间创建并恢复；
+  // 等异步流程（生成 TTS、下载音频）结束之后再启动，会被系统挂起（suspended）：
+  // 动画照常播、文字照常跑，但完全没有声音（电脑 Chrome 规则宽松，所以电脑正常）。
+  // 方案：
+  //  ① 全局只保留一个 AudioContext，创建时优先 24000，不被支持就退回系统默认采样率；
+  //  ② 每次用户手势里顺手解锁（resume + 播 1 个样本的静音）；
+  //  ③ 真正起播前再检查一次状态，被挂起就 await resume（最多等 800ms），
+  //     被来电/切后台挂起后，下一次触摸会自动恢复。
   function getFsAudioContext() {
-    if (!fsState.audioCtx) {
-      var AC = window.AudioContext || window.webkitAudioContext;
-      if (AC) fsState.audioCtx = new AC();
+    if (fsState.audioCtx && fsState.audioCtx.state !== 'closed') {
+      if (fsState.audioCtx.state === 'suspended') {
+        try { fsState.audioCtx.resume().catch(function () {}); } catch (e) {}
+      }
+      return fsState.audioCtx;
     }
-    if (fsState.audioCtx && fsState.audioCtx.state === 'suspended') {
-      fsState.audioCtx.resume();
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    var ctx = null;
+    try {
+      ctx = new AC({ sampleRate: 24000 });
+    } catch (e1) {
+      // 部分 iPhone 机型/系统版本不支持指定 24000 采样率：退回设备默认采样率
+      try { ctx = new AC(); } catch (e2) { ctx = null; }
     }
-    return fsState.audioCtx;
+    if (!ctx) return null;
+    fsState.audioCtx = ctx;
+    try {
+      ctx.onstatechange = function () {
+        if (ctx.state === 'interrupted') { try { ctx.resume().catch(function () {}); } catch (e) {} }
+      };
+    } catch (e) {}
+    return ctx;
   }
+
+  // 在用户手势（点击/触摸）的同一调用栈里调用：恢复上下文并播 1 个样本静音，
+  // 把 iOS 的「音频锁」打开。已解锁且在跑时不做任何事，重复调用无副作用。
+  function unlockFsAudio() {
+    var ctx = getFsAudioContext();
+    if (!ctx) return null;
+    try {
+      var notRunning = ctx.state !== 'running';
+      if (notRunning) {
+        var p = ctx.resume();
+        if (p && p.catch) p.catch(function () {});
+      }
+      if (notRunning || fsState.audioUnlocked !== ctx) {
+        var silent = ctx.createBuffer(1, 1, ctx.sampleRate || 24000);
+        var src = ctx.createBufferSource();
+        src.buffer = silent;
+        src.connect(ctx.destination);
+        src.start(0);
+        fsState.audioUnlocked = ctx;
+      }
+    } catch (e) {}
+    return ctx;
+  }
+
+  // 播放前调用：确保上下文处于 running；被挂起就等 resume 完成（最多等 800ms，不卡播放）
+  function ensureFsAudioRunning() {
+    var ctx = getFsAudioContext();
+    if (!ctx || ctx.state === 'running') return Promise.resolve(ctx);
+    var p;
+    try { p = ctx.resume(); } catch (e) { p = null; }
+    var wait = (p && typeof p.then === 'function') ? p.catch(function () {}) : Promise.resolve();
+    return Promise.race([
+      wait,
+      new Promise(function (resolve) { setTimeout(resolve, 800); })
+    ]).then(function () { return ctx; });
+  }
+
+  // 任意真实触摸/点击都顺手解锁一次（幂等）。捕获阶段监听，赶在按钮自己的逻辑之前执行。
+  (function () {
+    function tryUnlock() {
+      var ctx = fsState.audioCtx;
+      if (ctx && ctx.state === 'running') return; // 已解锁且在跑：什么都不做
+      unlockFsAudio();
+    }
+    try {
+      document.addEventListener('pointerdown', tryUnlock, true);
+      document.addEventListener('touchend', tryUnlock, true);
+      document.addEventListener('click', tryUnlock, true);
+    } catch (e) {}
+  })();
 
   var currentAmbFreq = null;
 
@@ -2541,12 +2615,8 @@
         if (!data || !data.audio) return null;
         applyCreditUsage(data);
 
-        if (!fsState.audioCtx) {
-          fsState.audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
-        }
-        if (fsState.audioCtx.state === 'suspended') {
-          await fsState.audioCtx.resume();
-        }
+        getFsAudioContext();
+        await ensureFsAudioRunning();
 
         var audioBuf = null;
         if (data.format === 'mp3' || data.format === 'wav' || data.provider === 'openrouter-qwen-tts' || data.provider === 'openrouter-gemini-tts' || data.provider === 'elevenlabs' || data.provider === 'openrouter-fish-audio' || data.provider === 'openrouter-kokoro') {
@@ -2586,9 +2656,7 @@
     if (!data) return;
     var vName = voiceName || 'Zephyr';
     var vMood = mood || 'calm';
-    if (!fsState.audioCtx) {
-      fsState.audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
-    }
+    getFsAudioContext();
     // 方案 C：整篇一次合成——单个 audio 字段，解码后供整篇播放/保存（不再逐段请求 TTS）
     fsState.pendingWholeBuf = null;
     if (data.audio && data.audio.audio) {
@@ -2784,12 +2852,8 @@
         return;
       }
 
-      if (!fsState.audioCtx) {
-        fsState.audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
-      }
-      if (fsState.audioCtx.state === 'suspended') {
-        await fsState.audioCtx.resume();
-      }
+      getFsAudioContext();
+      await ensureFsAudioRunning();
 
       var source = fsState.audioCtx.createBufferSource();
       source.buffer = audioBuf;
@@ -2970,6 +3034,9 @@
   function playFsManifestation(fromBeginning) {
     if (!fsState.storyData) return;
 
+    // 在用户点击的同一瞬间解锁音频引擎（iOS 必须），避免后续异步起播被挂起
+    unlockFsAudio();
+
     // 已保存的整段录音：再点大播放按钮时直接重播这份音频，
     // 不再用当前选中的 TTS 模型按段落重新生成（避免重复扣费）。
     var curVoice = $('#fsVoice') ? $('#fsVoice').value : '';
@@ -3126,6 +3193,7 @@
 
   // Play a single recorded whole-story audio buffer (from cache), then upload-can
   function playWholeStory(buf, fsKey) {
+    unlockFsAudio();
     var freq = $('#fsFreq') ? $('#fsFreq').value : '528';
     // 记住这份整段录音，供后续大播放按钮直接重播
     fsState.wholeStoryBuf = buf || null;
@@ -3822,16 +3890,9 @@
   }
   // 复用同一个 AudioContext：此前每次播放都 new 一个，播放多次会达到浏览器上限（约 6 个）
   // 之后新上下文创建失败 → 点了没反应，只能刷新页面。
+  // 现在统一走 getFsAudioContext()（带采样率回退 + 手势解锁 + 挂起恢复）。
   function getFsAudioCtx() {
-    if (!fsState.audioCtx || fsState.audioCtx.state === 'closed') {
-      try {
-        fsState.audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
-      } catch (e) {
-        fsState.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      }
-    }
-    if (fsState.audioCtx.state === 'suspended') fsState.audioCtx.resume();
-    return fsState.audioCtx;
+    return getFsAudioContext();
   }
   // 边下载边回报进度（onProgress(received, total)），让首次播放有可见的状态提示。
   // 浏览器不支持流式读取时退回一次性读取，行为不变。
@@ -4448,6 +4509,7 @@
 
   async function openSavedVoice(row, freqOverride) {
     if (!requireLogin('Sign in to play your saved voices ✨')) return;
+    unlockFsAudio(); // 点击播放的同一瞬间解锁（下载音频是异步的，之后系统不再放行起播）
     var key = row.storage_key;
     if (!key) { svToast('This voice has no audio key. Please save it again.'); return; }
     if (svBusyKey) { svToast('Still loading the previous voice…'); return; }
