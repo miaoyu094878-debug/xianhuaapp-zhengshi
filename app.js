@@ -1564,6 +1564,11 @@
     bgToken: 0,
     bgAudioMode: false,
     bgUnlocked: false,
+    bgUnlockPending: false,
+    bgUnlockTry: 0,
+    bgResumeTimer: null,
+    bgResumeTries: 0,
+    bgResuming: false,
     bgCacheBuf: null,
     bgCacheGain: null,
     bgCacheUrl: null,
@@ -1660,32 +1665,83 @@
   //      播放被系统拦下（自动播放限制）时回退旧的 Web Audio 播放，功能不受影响。
   var BG_SILENT_SRC = 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==';
 
+  // 创建常驻的播放媒体元素（只创建一次，后续换 src 复用它）。
+  // 放进 DOM 里但移出可视区：iOS 对挂在文档里的媒体元素后台播放/锁屏控制更稳定。
+  function ensureBgAudioEl() {
+    if (fsState.bgAudio) return fsState.bgAudio;
+    try {
+      var a = new Audio();
+      a.preload = 'auto';
+      try {
+        a.setAttribute('playsinline', '');
+        a.setAttribute('webkit-playsinline', '');
+        a.setAttribute('aria-hidden', 'true');
+      } catch (e) {}
+      try {
+        a.style.position = 'fixed';
+        a.style.left = '-9999px';
+        a.style.top = '0';
+        a.style.width = '1px';
+        a.style.height = '1px';
+        a.style.opacity = '0';
+        a.style.pointerEvents = 'none';
+        if (document.body) document.body.appendChild(a);
+      } catch (e) {}
+      fsState.bgAudio = a;
+      return a;
+    } catch (e) { return null; }
+  }
+
   // iOS 需要「在用户手指点击的瞬间真正播放过一个媒体元素」，之后才可以程序化起播。
-  // 每次手势都顺手解锁一次：播 1 个样本的静音 WAV，真实音频还没开始就立刻停掉它。
+  // 用常驻播放元素播 1 个样本的静音 WAV 完成解锁；解锁一次后永不再碰它。
+  // 注意：播放期间绝不调用这里（否则改 src 会把正在播放的声音顶掉）。
   function unlockBgAudio() {
     try {
-      if (fsState.bgUnlocked) return;
-      if (!fsState.bgAudio) fsState.bgAudio = new Audio();
-      var a = fsState.bgAudio;
-      a.preload = 'auto';
-      try { a.setAttribute('playsinline', ''); } catch (e) {}
+      if (fsState.bgUnlocked || fsState.bgAudioMode || fsState.isPlaying) return;
+      if (fsState.bgUnlockPending) return;
+      var a = ensureBgAudioEl();
+      if (!a) return;
+      fsState.bgUnlockPending = true;
+      var attempt = (fsState.bgUnlockTry = (fsState.bgUnlockTry || 0) + 1);
       a.src = BG_SILENT_SRC;
       var p = a.play();
       if (p && p.then) {
         p.then(function () {
+          if (attempt !== fsState.bgUnlockTry) return;
+          fsState.bgUnlockPending = false;
           fsState.bgUnlocked = true;
-          try { if (!fsState.bgAudioMode) a.pause(); } catch (e) {}
-        }).catch(function () { fsState.bgUnlocked = false; });
+          if (!fsState.bgAudioMode && !fsState.isPlaying) {
+            try { a.pause(); } catch (e) {}
+          }
+        }).catch(function (err) {
+          if (attempt !== fsState.bgUnlockTry) return;
+          fsState.bgUnlockPending = false;
+          if (err && err.name === 'AbortError') {
+            // 静音源被正式音源替换：说明正式播放已在手势里发起成功
+            fsState.bgUnlocked = true;
+            return;
+          }
+          fsState.bgUnlocked = false;
+        });
       } else {
+        fsState.bgUnlockPending = false;
         fsState.bgUnlocked = true;
       }
-    } catch (e) {}
+    } catch (e) {
+      fsState.bgUnlockPending = false;
+    }
   }
 
   // 停掉后台媒体播放（暂停/停止/切歌时调用）：先让 token 失效，避免旧事件回写 UI
   function stopBgPlayback() {
     fsState.bgToken = (fsState.bgToken || 0) + 1;
     fsState.bgAudioMode = false;
+    if (fsState.bgResumeTimer) {
+      clearTimeout(fsState.bgResumeTimer);
+      fsState.bgResumeTimer = null;
+    }
+    fsState.bgResuming = false;
+    fsState.bgResumeTries = 0;
     var a = fsState.bgAudio;
     if (!a) return;
     a.onended = null;
@@ -1719,7 +1775,53 @@
     } catch (e) {}
   })();
 
-  // 回到前台时：若媒体播放被系统意外暂停、但状态还是播放中，尝试续播；续不上就同步成暂停
+  // 系统暂停后的自动续播：通知提示音、来电、Siri、耳机切换、切后台都会把媒体元素暂停。
+  // 不马上销毁播放，而是在短时间内重试续播；所有重试都失败且在前台才真正同步成暂停。
+  // 后台（hidden）被暂停时只记着「仍应播放」，等回到前台再续播。
+  var BG_RESUME_DELAYS = [350, 700, 1200, 2200];
+  function bgTryResumeNow(token) {
+    if (token !== fsState.bgToken || !fsState.isPlaying || !fsState.bgAudioMode) return;
+    var a = fsState.bgAudio;
+    if (!a || a.ended || !a.paused) return;
+    if (fsState.bgResuming) return;
+    fsState.bgResuming = true;
+    var done = function (ok) {
+      fsState.bgResuming = false;
+      if (token !== fsState.bgToken || !fsState.isPlaying || !fsState.bgAudioMode) return;
+      if (ok && !a.paused) {
+        // 稳定播一小会儿才清零重试计数，防止「刚恢复又被系统暂停」无限循环
+        setTimeout(function () {
+          if (token === fsState.bgToken && fsState.isPlaying && !a.paused) fsState.bgResumeTries = 0;
+        }, 1500);
+        return;
+      }
+      scheduleBgResume(token);
+    };
+    var p;
+    try { p = a.play(); } catch (e) { done(false); return; }
+    if (p && p.then) p.then(function () { done(!a.paused); }, function () { done(false); });
+    else done(!a.paused);
+  }
+  function scheduleBgResume(token) {
+    if (token !== fsState.bgToken || !fsState.isPlaying || !fsState.bgAudioMode) return;
+    var a = fsState.bgAudio;
+    if (!a || a.ended || !a.paused) return;
+    if (document.visibilityState === 'hidden') return;
+    if (fsState.bgResumeTimer || fsState.bgResuming) return;
+    var tries = fsState.bgResumeTries || 0;
+    if (tries >= BG_RESUME_DELAYS.length) {
+      pauseFsManifestation();
+      return;
+    }
+    fsState.bgResumeTries = tries + 1;
+    fsState.bgResumeTimer = setTimeout(function () {
+      fsState.bgResumeTimer = null;
+      if (document.visibilityState === 'hidden') return;
+      bgTryResumeNow(token);
+    }, BG_RESUME_DELAYS[tries]);
+  }
+
+  // 回到前台时：若媒体播放被系统意外暂停、但状态还是播放中，自动续播
   try {
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState !== 'visible') return;
@@ -1727,15 +1829,44 @@
       if (!a || !fsState.bgAudioMode || !fsState.isPlaying) return;
       if (a.ended) { try { if (typeof a.onended === 'function') a.onended(); } catch (e) {} return; }
       if (a.paused) {
-        var p = a.play();
-        if (p && p.catch) p.catch(function () { if (fsState.isPlaying) pauseFsManifestation(); });
+        try { claimPlaybackAudioSession(); } catch (e) {}
+        fsState.bgResumeTries = 0;
+        bgTryResumeNow(fsState.bgToken);
       }
     });
   } catch (e) {}
 
+  // iOS 17+ 音频会话状态变化：被打断结束（通知/来电/其他 App 占完音频）恢复 active 时自动续播
+  try {
+    if (typeof navigator !== 'undefined' && navigator.audioSession) {
+      var onAudioSessionChange = function () {
+        try {
+          if (navigator.audioSession.state && navigator.audioSession.state !== 'active') return;
+        } catch (e) { return; }
+        var a = fsState.bgAudio;
+        if (!a || !fsState.bgAudioMode || !fsState.isPlaying || a.ended || !a.paused) return;
+        try { claimPlaybackAudioSession(); } catch (e) {}
+        fsState.bgResumeTries = 0;
+        bgTryResumeNow(fsState.bgToken);
+      };
+      if (navigator.audioSession.addEventListener) {
+        navigator.audioSession.addEventListener('statechange', onAudioSessionChange);
+      } else {
+        var prevAsc = navigator.audioSession.onstatechange;
+        navigator.audioSession.onstatechange = function () {
+          try { if (typeof prevAsc === 'function') prevAsc.apply(this, arguments); } catch (e) {}
+          onAudioSessionChange();
+        };
+      }
+    }
+  } catch (e) {}
+
   // 任意真实触摸/点击都顺手解锁一次（幂等）。捕获阶段监听，赶在按钮自己的逻辑之前执行。
+  // 播放期间直接跳过：翻页、滚动、点页面任何地方都不再碰音频引擎或媒体元素，
+  // 避免「解锁动作」把正在播放的声音顶掉/打断。
   (function () {
     function tryUnlock() {
+      if (fsState.isPlaying || fsState.bgAudioMode) return;
       try { unlockBgAudio(); } catch (e) {}
       var ctx = fsState.audioCtx;
       if (ctx && ctx.state === 'running') return; // 已解锁且在跑：什么都不做
@@ -3581,10 +3712,20 @@
   function playWholeStoryBg(buf, voiceVolVal, speedVal) {
     try {
       if (typeof Audio === 'undefined' || typeof URL === 'undefined' || !URL.createObjectURL || typeof Blob === 'undefined') return false;
-      var a = fsState.bgAudio;
-      if (!a) { a = new Audio(); fsState.bgAudio = a; }
+      claimPlaybackAudioSession();
+      var a = ensureBgAudioEl();
+      if (!a) return false;
       a.preload = 'auto';
       try { a.setAttribute('playsinline', ''); } catch (e) {}
+      if (fsState.bgResumeTimer) {
+        clearTimeout(fsState.bgResumeTimer);
+        fsState.bgResumeTimer = null;
+      }
+      fsState.bgResuming = false;
+      fsState.bgResumeTries = 0;
+      // 作废进行中的静音解锁尝试：接下来换正式音源
+      fsState.bgUnlockTry = (fsState.bgUnlockTry || 0) + 1;
+      fsState.bgUnlockPending = false;
 
       // 同一份缓冲 + 同一音量 → 复用上次的 blob 地址；音量/内容变了才重新编码
       var url;
@@ -3625,18 +3766,22 @@
           if (badge) badge.textContent = '✨ Narration complete (click to replay)';
         }, 3000);
       };
-      // 被来电/其他 App 抢占而系统暂停：同步成暂停状态，用户回来点播放即可继续
+      // 系统打断（通知提示音/来电/Siri/耳机切换/切后台）会触发 pause：
+      // 用户自己点暂停/锁屏暂停都走 stopBgPlayback（已先解绑 onpause），
+      // 所以这里能进来的都是被系统暂停 → 尝试自动续播，几次都不行才同步成暂停。
       a.onpause = function () {
         if (token !== fsState.bgToken) return;
         if (!fsState.isPlaying) return;
         if (a.ended) return;
-        pauseFsManifestation();
+        scheduleBgResume(token);
       };
 
       setBgMediaSession((fsState.storyData && fsState.storyData.title) || 'Guided Voice', 'playing');
       var p = a.play();
       if (p && p.then) {
-        p.catch(function () {
+        p.then(function () {
+          if (token === fsState.bgToken) fsState.bgUnlocked = true;
+        }).catch(function () {
           if (token !== fsState.bgToken) return;
           // 自动播放被拦（多发生在生成结束后的自动起播）：回退 Web Audio，保证前台有声音
           fsState.bgAudioMode = false;
