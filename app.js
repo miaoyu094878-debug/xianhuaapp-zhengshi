@@ -1571,6 +1571,7 @@
     bgResuming: false,
     // 进度条拖动 / 暂停续播位置（0~1 的整段比例）
     resumeFrac: 0,
+    seekFrac: 0,
     seekDragging: false,
     bgCacheBuf: null,
     bgCacheGain: null,
@@ -2762,6 +2763,7 @@
   function tickStorySync() {
     var S = fsState.sync;
     if (!S.active || !S.clock) return;
+    if (fsState.seekDragging) return; // 拖动进度条期间冻结自动同步，改由 previewSyncAtFraction 预览
     var c = null;
     try { c = S.clock(); } catch (e) { c = null; }
     if (!c || !(c.duration > 0) || !(c.elapsed >= 0)) return;
@@ -2837,10 +2839,28 @@
     if (a && isFinite(a.duration) && a.duration > 0) return a.duration;
     return 0;
   }
+  function setSeekVisual(frac, duration) {
+    var track = $('#fsSeek');
+    if (!track) return;
+    if (!(frac >= 0)) frac = 0;
+    if (frac > 1) frac = 1;
+    fsState.seekFrac = frac;
+    var pct = (frac * 100).toFixed(2) + '%';
+    var fill = $('#fsSeekFill');
+    if (fill) fill.style.transform = 'scaleX(' + frac.toFixed(4) + ')';
+    var thumb = $('#fsSeekThumb');
+    if (thumb) thumb.style.left = pct;
+    if (duration > 0) {
+      var curEl = $('#fsSeekCur');
+      if (curEl) curEl.textContent = formatSeekTime(duration * frac);
+      track.setAttribute('aria-valuenow', String(Math.round(frac * 100)));
+      track.setAttribute('aria-valuetext', formatSeekTime(duration * frac) + ' / ' + formatSeekTime(duration));
+    }
+  }
   function updateSeekUI(frac, duration, force) {
     var wrap = $('#fsSeekWrap');
-    var el = $('#fsSeek');
-    if (!wrap || !el) return;
+    var track = $('#fsSeek');
+    if (!wrap || !track) return;
     if (!(duration > 0)) duration = storyDurationSec();
     var hasAudio = !!(fsState.wholeStoryBuf || fsState.pendingWholeBuf);
     wrap.classList.toggle('hidden', !(hasAudio && duration > 0));
@@ -2848,13 +2868,24 @@
     var durEl = $('#fsSeekDur');
     if (durEl) durEl.textContent = formatSeekTime(duration);
     if (fsState.seekDragging && !force) return;
+    setSeekVisual(frac, duration);
+  }
+  // 拖动时只预览当前句，不真正改音频位置（避免 iOS 频繁 seek 卡顿/拉扯）
+  function previewSyncAtFraction(frac) {
+    var S = fsState.sync, segs = fsState.syncSegs;
+    if (!S || !S.active || !segs || !segs.length) return;
     if (!(frac >= 0)) frac = 0;
     if (frac > 1) frac = 1;
-    var val = Math.round(frac * 1000);
-    if (Number(el.value) !== val) el.value = val;
-    if (el.style && el.style.setProperty) el.style.setProperty('--seek-pct', (frac * 100).toFixed(2) + '%');
-    var curEl = $('#fsSeekCur');
-    if (curEl) curEl.textContent = formatSeekTime(duration * frac);
+    var first = Math.max(0, Math.min(S.first, segs.length - 1));
+    var last = Math.max(first, Math.min(S.last, segs.length - 1));
+    var wStart = segs[first].startW, wEnd = segs[last].endW;
+    var target = wStart + (wEnd - wStart) * frac;
+    var idx = first;
+    for (var i = first; i <= last; i++) {
+      idx = i;
+      if (target < segs[i].endW) break;
+    }
+    if (idx !== S.idx) showSyncSegment(idx, false);
   }
   function getStoryFractionNow() {
     var a = fsState.bgAudio;
@@ -2898,45 +2929,105 @@
     }
   }
 
-  // 进度条交互：拖动时不跟自动刷新打架（seekDragging），松手才正式跳转。
-  // <audio> 模式拖动过程中实时定位（便宜）；Web Audio 模式松手时重建音源。
+  // 进度条交互：自绘轨道 + 44px 大触控区，点哪跳哪、按住直接拖。
+  // 拖动期间只更新视觉与当前句预览，松手才真正 seek 一次音频，避免频繁 seek 卡顿。
   (function () {
-    var el = $('#fsSeek');
-    if (!el) return;
-    function fracOf() {
-      var v = Number(el.value);
-      if (!isFinite(v)) return 0;
-      return Math.max(0, Math.min(1, v / 1000));
+    var track = $('#fsSeek');
+    var rail = $('#fsSeekRail');
+    if (!track || !rail) return;
+    var activeId = null;
+    function fracFromClientX(clientX) {
+      var rect = rail.getBoundingClientRect();
+      if (!rect || !(rect.width > 0)) return fsState.seekFrac || 0;
+      return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     }
-    function onStart() { fsState.seekDragging = true; }
-    function onInput() {
-      var frac = fracOf();
+    function preview(frac) {
       var dur = storyDurationSec();
-      if (fsState.isPlaying && fsState.bgAudioMode) {
-        var a = fsState.bgAudio;
-        if (a && isFinite(a.duration) && a.duration > 0) {
-          try { a.currentTime = Math.min(Math.max(0, a.duration - 0.08), frac * a.duration); } catch (e) {}
-        }
-        tickStorySync();
-      } else if (!fsState.isPlaying) {
-        fsState.resumeFrac = frac;
-      }
-      if (el.style && el.style.setProperty) el.style.setProperty('--seek-pct', (frac * 100).toFixed(2) + '%');
-      var curEl = $('#fsSeekCur');
-      if (curEl) curEl.textContent = formatSeekTime(dur * frac);
+      setSeekVisual(frac, dur);
+      previewSyncAtFraction(frac);
+      if (!fsState.isPlaying) fsState.resumeFrac = frac;
     }
-    function onCommit() {
-      if (!fsState.seekDragging) return;
+    function start(id, clientX) {
+      activeId = id;
+      fsState.seekDragging = true;
+      track.classList.add('dragging');
+      preview(fracFromClientX(clientX));
+    }
+    function move(id, clientX) {
+      if (!fsState.seekDragging || id !== activeId) return;
+      preview(fracFromClientX(clientX));
+    }
+    function finish(id, clientX, cancelled) {
+      if (!fsState.seekDragging || id !== activeId) return;
+      activeId = null;
       fsState.seekDragging = false;
-      seekWholeStory(fracOf());
+      track.classList.remove('dragging');
+      try {
+        if (track.hasPointerCapture && track.hasPointerCapture(id)) track.releasePointerCapture(id);
+      } catch (e) {}
+      if (cancelled) {
+        // 被系统手势打断：恢复到实际播放位置，不跳转
+        var now = getStoryFractionNow();
+        if (now != null) setSeekVisual(now, storyDurationSec());
+        tickStorySync();
+        return;
+      }
+      var frac = fracFromClientX(clientX);
+      if (!fsState.isPlaying) fsState.resumeFrac = frac;
+      setSeekVisual(frac, storyDurationSec());
+      seekWholeStory(frac);
     }
-    el.addEventListener('pointerdown', onStart);
-    el.addEventListener('touchstart', onStart, { passive: true });
-    el.addEventListener('input', onInput);
-    el.addEventListener('change', onCommit);
-    el.addEventListener('pointerup', onCommit);
-    el.addEventListener('touchend', function () { setTimeout(onCommit, 0); });
-    el.addEventListener('touchcancel', function () { fsState.seekDragging = false; });
+    if (window.PointerEvent) {
+      track.addEventListener('pointerdown', function (e) {
+        if (e.button != null && e.button !== 0) return;
+        e.preventDefault();
+        try { track.setPointerCapture(e.pointerId); } catch (err) {}
+        start(e.pointerId, e.clientX);
+      });
+      track.addEventListener('pointermove', function (e) {
+        if (!fsState.seekDragging) return;
+        e.preventDefault();
+        move(e.pointerId, e.clientX);
+      });
+      track.addEventListener('pointerup', function (e) { e.preventDefault(); finish(e.pointerId, e.clientX, false); });
+      track.addEventListener('pointercancel', function (e) { finish(e.pointerId, e.clientX, true); });
+    } else {
+      // 旧内核兜底：touch 事件
+      track.addEventListener('touchstart', function (e) {
+        if (!e.changedTouches || !e.changedTouches.length) return;
+        e.preventDefault();
+        var t = e.changedTouches[0];
+        start(t.identifier, t.clientX);
+      }, { passive: false });
+      track.addEventListener('touchmove', function (e) {
+        if (!fsState.seekDragging || !e.changedTouches || !e.changedTouches.length) return;
+        e.preventDefault();
+        var t = e.changedTouches[0];
+        move(t.identifier, t.clientX);
+      }, { passive: false });
+      track.addEventListener('touchend', function (e) {
+        if (!e.changedTouches || !e.changedTouches.length) return;
+        var t = e.changedTouches[0];
+        e.preventDefault();
+        finish(t.identifier, t.clientX, false);
+      }, { passive: false });
+      track.addEventListener('touchcancel', function (e) {
+        if (!e.changedTouches || !e.changedTouches.length) return;
+        var t = e.changedTouches[0];
+        finish(t.identifier, t.clientX, true);
+      }, { passive: false });
+    }
+    track.addEventListener('keydown', function (e) {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      var dur = storyDurationSec();
+      if (!(dur > 0)) return;
+      var step = e.shiftKey ? 0.1 : 0.02;
+      var cur = getStoryFractionNow();
+      if (cur == null) cur = fsState.seekFrac || 0;
+      var frac = Math.max(0, Math.min(1, cur + (e.key === 'ArrowRight' ? step : -step)));
+      seekWholeStory(frac);
+    });
   })();
 
   // Web Speech 兜底：无真实音频时钟，按字数估算朗读时长来推进逐句字幕
