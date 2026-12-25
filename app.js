@@ -10086,22 +10086,22 @@
 (function initSkinSwitcher() {
   var KEY = 'alyema_skin_v1';
   var root = document.documentElement;
-  var LABELS = { soft: '柔光 · Soft', classic: '经典 · Classic' };
+  var LABELS = { soft: 'Soft Aurora', classic: 'Classic Prism' };
   var SHEET_HTML =
     '<div class="sk-head">' +
-      '<div class="sk-title">界面皮肤</div>' +
-      '<div class="sk-sub">Appearance · 随时切换对比，选你更喜欢的那个</div>' +
+      '<div class="sk-title">Appearance</div>' +
+      '<div class="sk-sub">Switch anytime · pick your favourite</div>' +
     '</div>' +
     '<button type="button" class="sk-opt" data-skin-opt="soft" role="radio" aria-checked="false">' +
       '<span class="sk-swatch soft" aria-hidden="true"></span>' +
-      '<span class="sk-info"><span class="sk-name">柔光星梦 <span class="sk-tag">NEW</span></span>' +
-      '<span class="sk-desc">Soft Aurora · 奶油粉紫</span></span>' +
+      '<span class="sk-info"><span class="sk-name">Soft Aurora <span class="sk-tag">NEW</span></span>' +
+      '<span class="sk-desc">Creamy lilac &amp; blush pastel</span></span>' +
       '<span class="sk-check" aria-hidden="true">✓</span>' +
     '</button>' +
     '<button type="button" class="sk-opt" data-skin-opt="classic" role="radio" aria-checked="false">' +
       '<span class="sk-swatch classic" aria-hidden="true"></span>' +
-      '<span class="sk-info"><span class="sk-name">经典彩虹</span>' +
-      '<span class="sk-desc">Classic Prism · 原版界面不变</span></span>' +
+      '<span class="sk-info"><span class="sk-name">Classic Prism</span>' +
+      '<span class="sk-desc">Original rainbow interface</span></span>' +
       '<span class="sk-check" aria-hidden="true">✓</span>' +
     '</button>';
 
@@ -10113,7 +10113,7 @@
     if (fab) {
       var lbl = fab.querySelector('.sk-label');
       if (lbl) lbl.textContent = LABELS[skin];
-      fab.setAttribute('aria-label', '切换界面皮肤，当前：' + LABELS[skin]);
+      fab.setAttribute('aria-label', 'Switch appearance — current: ' + LABELS[skin]);
     }
     var opts = document.querySelectorAll('#skinSheet .sk-opt');
     for (var i = 0; i < opts.length; i++) {
@@ -10152,7 +10152,7 @@
     fab.setAttribute('aria-haspopup', 'dialog');
     fab.setAttribute('aria-expanded', 'false');
     fab.innerHTML = '<span class="sk-dot" aria-hidden="true"></span><span class="sk-label"></span><span class="sk-arrow" aria-hidden="true">▴</span>';
-    fab.setAttribute('title', '切换界面皮肤 / Switch appearance');
+    fab.setAttribute('title', 'Switch appearance');
     // 手机端放进页头（圆形小按钮，不与正文/底部栏重叠）；桌面端用样式固定到右下角
     var host = document.querySelector('.header-actions') || document.body;
     host.insertBefore(fab, host.firstChild);
@@ -10160,7 +10160,7 @@
     var sheet = document.createElement('div');
     sheet.id = 'skinSheet';
     sheet.setAttribute('role', 'dialog');
-    sheet.setAttribute('aria-label', '界面皮肤');
+    sheet.setAttribute('aria-label', 'Appearance');
     sheet.innerHTML = SHEET_HTML;
     document.body.appendChild(sheet);
 
