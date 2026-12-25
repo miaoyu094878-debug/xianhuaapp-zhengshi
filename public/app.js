@@ -1558,7 +1558,15 @@
     wholeStoryBuf: null,
     wholeStoryKey: null,
     wholeStoryVoice: null,
-    pendingWholeBuf: null
+    pendingWholeBuf: null,
+    // 后台播放：整段录音交给 <audio> 媒体元素播放，iPhone 切到别的 App / 锁屏也能继续听
+    bgAudio: null,
+    bgToken: 0,
+    bgAudioMode: false,
+    bgUnlocked: false,
+    bgCacheBuf: null,
+    bgCacheGain: null,
+    bgCacheUrl: null
   };
 
   // ── 音频引擎（全局唯一）──────────────────────────────────────────────
@@ -1605,6 +1613,7 @@
   // 在用户手势（点击/触摸）的同一调用栈里调用：恢复上下文并播 1 个样本静音，
   // 把 iOS 的「音频锁」打开。已解锁且在跑时不做任何事，重复调用无副作用。
   function unlockFsAudio() {
+    try { unlockBgAudio(); } catch (e) {}
     var ctx = getFsAudioContext();
     if (!ctx) return null;
     try {
@@ -1638,9 +1647,90 @@
     ]).then(function () { return ctx; });
   }
 
+  // ── 后台播放（<audio> 媒体元素）────────────────────────────────────
+  // Web Audio（上面的音频引擎）在 iPhone 切到别的 App / 锁屏时会被系统挂起，声音会停；
+  // <audio> 媒体元素属于系统级媒体播放，可以继续在后台/锁屏播放，并能在锁屏显示标题。
+  // 做法：把整段录音编码成 WAV（按当前人声音量缩放）→ blob 地址交给 <audio> 播放；
+  //      播放被系统拦下（自动播放限制）时回退旧的 Web Audio 播放，功能不受影响。
+  var BG_SILENT_SRC = 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==';
+
+  // iOS 需要「在用户手指点击的瞬间真正播放过一个媒体元素」，之后才可以程序化起播。
+  // 每次手势都顺手解锁一次：播 1 个样本的静音 WAV，真实音频还没开始就立刻停掉它。
+  function unlockBgAudio() {
+    try {
+      if (fsState.bgUnlocked) return;
+      if (!fsState.bgAudio) fsState.bgAudio = new Audio();
+      var a = fsState.bgAudio;
+      a.preload = 'auto';
+      try { a.setAttribute('playsinline', ''); } catch (e) {}
+      a.src = BG_SILENT_SRC;
+      var p = a.play();
+      if (p && p.then) {
+        p.then(function () {
+          fsState.bgUnlocked = true;
+          try { if (!fsState.bgAudioMode) a.pause(); } catch (e) {}
+        }).catch(function () { fsState.bgUnlocked = false; });
+      } else {
+        fsState.bgUnlocked = true;
+      }
+    } catch (e) {}
+  }
+
+  // 停掉后台媒体播放（暂停/停止/切歌时调用）：先让 token 失效，避免旧事件回写 UI
+  function stopBgPlayback() {
+    fsState.bgToken = (fsState.bgToken || 0) + 1;
+    fsState.bgAudioMode = false;
+    var a = fsState.bgAudio;
+    if (!a) return;
+    a.onended = null;
+    a.onpause = null;
+    try { a.pause(); } catch (e) {}
+  }
+
+  function setBgMediaSession(title, state) {
+    try {
+      if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+      var ms = navigator.mediaSession;
+      if (title && typeof MediaMetadata !== 'undefined') {
+        ms.metadata = new MediaMetadata({
+          title: String(title),
+          artist: 'Audio Studio · Alyema',
+          album: 'Audio Studio'
+        });
+      }
+      if (state) ms.playbackState = state;
+    } catch (e) {}
+  }
+
+  // 锁屏 / 控制中心的播放、暂停、停止按钮
+  (function () {
+    try {
+      if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+      var ms = navigator.mediaSession;
+      try { ms.setActionHandler('play', function () { if (!fsState.isPlaying) playFsManifestation(false); }); } catch (e) {}
+      try { ms.setActionHandler('pause', function () { if (fsState.isPlaying) pauseFsManifestation(); }); } catch (e) {}
+      try { ms.setActionHandler('stop', function () { stopFutureAudio(); }); } catch (e) {}
+    } catch (e) {}
+  })();
+
+  // 回到前台时：若媒体播放被系统意外暂停、但状态还是播放中，尝试续播；续不上就同步成暂停
+  try {
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState !== 'visible') return;
+      var a = fsState.bgAudio;
+      if (!a || !fsState.bgAudioMode || !fsState.isPlaying) return;
+      if (a.ended) { try { if (typeof a.onended === 'function') a.onended(); } catch (e) {} return; }
+      if (a.paused) {
+        var p = a.play();
+        if (p && p.catch) p.catch(function () { if (fsState.isPlaying) pauseFsManifestation(); });
+      }
+    });
+  } catch (e) {}
+
   // 任意真实触摸/点击都顺手解锁一次（幂等）。捕获阶段监听，赶在按钮自己的逻辑之前执行。
   (function () {
     function tryUnlock() {
+      try { unlockBgAudio(); } catch (e) {}
       var ctx = fsState.audioCtx;
       if (ctx && ctx.state === 'running') return; // 已解锁且在跑：什么都不做
       unlockFsAudio();
@@ -3099,7 +3189,10 @@
   }
 
   function pauseFsManifestation() {
+    var wasBg = fsState.bgAudioMode;
     fsState.isPlaying = false;
+    stopBgPlayback();
+    if (wasBg) setBgMediaSession('', 'paused');
     if (fsState.preludeTimer) {
       clearTimeout(fsState.preludeTimer);
       fsState.preludeTimer = null;
@@ -3121,8 +3214,11 @@
   }
 
   function stopFutureAudio() {
+    var wasBg = fsState.bgAudioMode;
     fsState.isPlaying = false;
     fsState.activeParagraphIdx = 0;
+    stopBgPlayback();
+    if (wasBg) setBgMediaSession('', 'none');
     if (fsState.preludeTimer) {
       clearTimeout(fsState.preludeTimer);
       fsState.preludeTimer = null;
@@ -3226,6 +3322,13 @@
     fsState.wholeStoryVoice = $('#fsVoice') ? $('#fsVoice').value : '';
     // 顺手存进本机缓存：以后在这台手机上播放这支语音无需再下载
     cacheWholeStoryBuffer(buf, fsKey || fsState.lrKey);
+    // 同一时间只留一个音源：先停掉上一轮（含后台媒体元素），避免叠音/旧定时器回写 UI
+    stopBgPlayback();
+    if (fsState.currentAudioSource) {
+      try { fsState.currentAudioSource.stop(); } catch (e) {}
+      fsState.currentAudioSource = null;
+    }
+    if (fsState.outroTimer) { clearTimeout(fsState.outroTimer); fsState.outroTimer = null; }
     startFsAmbient(freq, FS_AMB_FADE_IN_SEC);
     fsState.isPlaying = true;
     fsState.playingKey = fsKey || null;
@@ -3234,17 +3337,105 @@
 
     getFsAudioCtx();
 
-    var source = fsState.audioCtx.createBufferSource();
-    source.buffer = buf;
-    var voiceGain = fsState.audioCtx.createGain();
     var voiceVolVal = parseFloat($('#fsVoiceVol') ? $('#fsVoiceVol').value : 1.0);
     if (isNaN(voiceVolVal) || voiceVolVal < 0) voiceVolVal = 1.0;
-    voiceGain.gain.setValueAtTime(voiceVolVal, fsState.audioCtx.currentTime);
-    fsState.voiceGainNode = voiceGain;
     var speedVal = parseFloat($('#fsSpeed') ? $('#fsSpeed').value : 0.95);
+    if (isNaN(speedVal) || speedVal <= 0) speedVal = 0.95;
+
+    // 首选：<audio> 媒体元素播放整段录音 → iPhone 切到别的 App / 锁屏后也能继续听
+    if (playWholeStoryBg(buf, voiceVolVal, speedVal)) return;
+    // 兜底：沿用原来的 Web Audio 播放（前台可听；后台会被 iOS 挂起）
+    playWholeStoryWebAudio(buf, voiceVolVal, speedVal);
+  }
+
+  // 把整段录音编码成 WAV blob，交给 <audio> 播放。
+  // 返回 true 表示已发起媒体播放；若被自动播放策略拦下，promise 会回退 Web Audio。
+  function playWholeStoryBg(buf, voiceVolVal, speedVal) {
+    try {
+      if (typeof Audio === 'undefined' || typeof URL === 'undefined' || !URL.createObjectURL || typeof Blob === 'undefined') return false;
+      var a = fsState.bgAudio;
+      if (!a) { a = new Audio(); fsState.bgAudio = a; }
+      a.preload = 'auto';
+      try { a.setAttribute('playsinline', ''); } catch (e) {}
+
+      // 同一份缓冲 + 同一音量 → 复用上次的 blob 地址；音量/内容变了才重新编码
+      var url;
+      if (fsState.bgCacheBuf === buf && fsState.bgCacheGain === voiceVolVal && fsState.bgCacheUrl) {
+        url = fsState.bgCacheUrl;
+      } else {
+        var blob = audioBufferToWav(buf, voiceVolVal);
+        url = URL.createObjectURL(blob);
+        var oldUrl = fsState.bgCacheUrl;
+        fsState.bgCacheBuf = buf;
+        fsState.bgCacheGain = voiceVolVal;
+        fsState.bgCacheUrl = url;
+        if (oldUrl) {
+          setTimeout(function () { try { URL.revokeObjectURL(oldUrl); } catch (e) {} }, 15000);
+        }
+      }
+
+      var token = (fsState.bgToken = (fsState.bgToken || 0) + 1);
+      fsState.bgAudioMode = true;
+      try { a.pause(); } catch (e) {}
+      a.src = url;
+      try { a.playbackRate = speedVal; } catch (e) {}
+      try { a.preservesPitch = true; a.mozPreservesPitch = true; a.webkitPreservesPitch = true; } catch (e) {}
+
+      a.onended = function () {
+        if (token !== fsState.bgToken) return;
+        if (!fsState.isPlaying) return;
+        fsState.bgAudioMode = false;
+        fsState.isPlaying = false;
+        fsState.activeParagraphIdx = 0;
+        updateSvPlayingUI();
+        setBgMediaSession('', 'none');
+        var badge = $('#fsVoiceStatusBadge');
+        if (badge) badge.textContent = '✨ Guidance complete · resting in the healing afterglow (3s)...';
+        fsState.outroTimer = setTimeout(function () {
+          stopFsAmbient(false);
+          updateFsPlaybackUI(false);
+          if (badge) badge.textContent = '✨ Narration complete (click to replay)';
+        }, 3000);
+      };
+      // 被来电/其他 App 抢占而系统暂停：同步成暂停状态，用户回来点播放即可继续
+      a.onpause = function () {
+        if (token !== fsState.bgToken) return;
+        if (!fsState.isPlaying) return;
+        if (a.ended) return;
+        pauseFsManifestation();
+      };
+
+      setBgMediaSession((fsState.storyData && fsState.storyData.title) || 'Guided Voice', 'playing');
+      var p = a.play();
+      if (p && p.then) {
+        p.catch(function () {
+          if (token !== fsState.bgToken) return;
+          // 自动播放被拦（多发生在生成结束后的自动起播）：回退 Web Audio，保证前台有声音
+          fsState.bgAudioMode = false;
+          setBgMediaSession('', 'none');
+          playWholeStoryWebAudio(buf, voiceVolVal, speedVal);
+        });
+      }
+      return true;
+    } catch (e) {
+      console.warn('background audio failed, fallback Web Audio:', e);
+      fsState.bgAudioMode = false;
+      return false;
+    }
+  }
+
+  // 原有的 Web Audio 播放（前台播放 / 后台媒体播放被拦时的兜底）
+  function playWholeStoryWebAudio(buf, voiceVolVal, speedVal) {
+    var ctx = getFsAudioCtx();
+    if (!ctx) return;
+    var source = ctx.createBufferSource();
+    source.buffer = buf;
+    var voiceGain = ctx.createGain();
+    voiceGain.gain.setValueAtTime(voiceVolVal, ctx.currentTime);
+    fsState.voiceGainNode = voiceGain;
     source.playbackRate.value = speedVal;
     source.connect(voiceGain);
-    voiceGain.connect(fsState.audioCtx.destination);
+    voiceGain.connect(ctx.destination);
 
     fsState.currentAudioSource = source;
     // 背景音已在上面统一启动过，这里不要再启动一次：
@@ -3263,7 +3454,7 @@
         if (badge) badge.textContent = '✨ Narration complete (click to replay)';
       }, 3000);
     };
-    source.start(fsState.audioCtx.currentTime + FS_AMB_PRELUDE_MS / 1000);
+    source.start(ctx.currentTime + FS_AMB_PRELUDE_MS / 1000);
   }
 
   // 空输入轻提示：按钮平时保持可点，只有点击时才拦截，并在按钮旁弹出提示（3 秒自动消失，点击可关闭）
@@ -3850,7 +4041,10 @@
     return dest;
   }
   // Encode an AudioBuffer to a 16-bit PCM WAV Blob
-  function audioBufferToWav(buf) {
+  // gain（可选，默认 1）：编码时把样本按倍数缩放，用于后台播放时把人声音量滑杆的值烘进音频，
+  // 上传/本机缓存不传它，输出与以前完全一致。
+  function audioBufferToWav(buf, gain) {
+    var g = (typeof gain === 'number' && isFinite(gain)) ? Math.max(0, Math.min(1.5, gain)) : 1;
     var ch = buf.numberOfChannels, srcSr = buf.sampleRate, srcLen = buf.length;
     // 音频引擎已改用设备默认采样率（48k/44.1k），上传/本机缓存前压回 24000Hz：
     // 文件体积与下载耗时保持和以前一致（3 分钟约 8.6MB），也兼容旧播放端。
@@ -3870,7 +4064,8 @@
       var data = buf.getChannelData(i);
       if (sr === srcSr) {
         for (var j = 0; j < len; j++) {
-          var s = Math.max(-1, Math.min(1, data[j]));
+          var s = data[j] * g;
+          s = Math.max(-1, Math.min(1, s));
           view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
           offset += 2;
         }
@@ -3882,7 +4077,7 @@
           var sum = 0, cnt = 0;
           for (var q = a; q < b && q < srcLen; q++) { sum += data[q]; cnt++; }
           var s2 = cnt ? sum / cnt : 0;
-          s2 = Math.max(-1, Math.min(1, s2));
+          s2 = Math.max(-1, Math.min(1, s2 * g));
           view.setInt16(offset, s2 < 0 ? s2 * 0x8000 : s2 * 0x7FFF, true);
           offset += 2;
         }
