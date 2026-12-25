@@ -3329,14 +3329,14 @@ html.device-desktop #tab-goals .form-card, html.device-desktop #tab-future .form
 .fs-sync-bar { flex: 1; height: 3px; border-radius: 99px; background: color-mix(in srgb, var(--text-soft) 16%, transparent); overflow: hidden; }
 .fs-sync-bar > i { display: block; height: 100%; width: 0%; border-radius: 99px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 55%, transparent), var(--accent)); transition: width 0.3s ease; }
 /* 可拖动播放进度条：44px 大触控区 + 点哪跳哪 + 跟手拖动 */
-.fs-seek { display: flex; align-items: center; gap: 4px; margin: -12px 2px 8px; }
+.fs-seek { display: flex; align-items: center; gap: 4px; margin: -12px 2px 8px; align-self: stretch; width: 100%; box-sizing: border-box; }
 .fs-seek-time { font-size: 11px; color: var(--text-soft); min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .fs-seek-track {
-  position: relative; flex: 1; height: 44px; padding: 0 12px; display: flex; align-items: center;
+  position: relative; flex: 1 1 0%; min-width: 120px; height: 44px; padding: 0 12px; display: flex; align-items: center;
   touch-action: none; cursor: pointer; outline: none;
   -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
 }
-.fs-seek-rail { position: relative; width: 100%; height: 6px; border-radius: 99px; background: color-mix(in srgb, var(--text-soft) 18%, transparent); }
+.fs-seek-rail { position: relative; width: 100%; height: 6px; border-radius: 99px; background: color-mix(in srgb, var(--text-soft) 26%, transparent); }
 .fs-seek-fill {
   position: absolute; left: 0; top: 0; bottom: 0; width: 100%; border-radius: 99px;
   background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 60%, transparent), var(--accent));
@@ -3900,7 +3900,7 @@ html[data-skin="soft"][data-theme] .fs-sync-bar > i { background: linear-gradien
 
 html[data-skin="soft"][data-theme] .fs-seek { margin: -4px 2px 8px; gap: 6px; }
 html[data-skin="soft"][data-theme] .fs-seek-time { color: var(--text-dim); font-size: 10.5px; letter-spacing: 0.02em; }
-html[data-skin="soft"][data-theme] .fs-seek-rail { height: 6px; background: rgba(155,116,205,0.16); }
+html[data-skin="soft"][data-theme] .fs-seek-rail { height: 6px; background: rgba(155,116,205,0.24); }
 html[data-skin="soft"][data-theme] .fs-seek-fill { background: linear-gradient(90deg, #b58ce0, #e5a0b7); }
 html[data-skin="soft"][data-theme] .fs-seek-thumb {
   width: 22px; height: 22px; background: #fff; border: 2.5px solid #9b74cd;
