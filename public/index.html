@@ -3301,6 +3301,25 @@ html.device-desktop #tab-goals .form-card, html.device-desktop #tab-future .form
   color: var(--text); font-weight: 500;
   text-shadow: 0 0 12px color-mix(in srgb, var(--accent) 25%, transparent);
 }
+/* 逐句同步字幕：播放时只显示当前一句（减轻整篇阅读压力） */
+.fs-story-sync { display: none; flex-direction: column; justify-content: center; min-height: 148px; padding: 4px 2px; }
+.fs-story-card.sync-on { overflow: hidden; max-height: none; }
+.fs-story-card.sync-on #fsStoryBody { display: none; }
+.fs-story-card.sync-on .fs-story-sync { display: flex; }
+.fs-sync-text {
+  font-size: 17px; line-height: 1.8; font-weight: 500; color: var(--text);
+  text-align: center; letter-spacing: 0.2px; word-break: break-word;
+  text-shadow: 0 0 18px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.fs-sync-text.enter { animation: fsSyncIn 0.34s ease both; }
+@keyframes fsSyncIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.fs-sync-meta { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+.fs-sync-count { font-size: 11px; color: var(--text-soft); opacity: 0.72; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.fs-sync-bar { flex: 1; height: 3px; border-radius: 99px; background: color-mix(in srgb, var(--text-soft) 16%, transparent); overflow: hidden; }
+.fs-sync-bar > i { display: block; height: 100%; width: 0%; border-radius: 99px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 55%, transparent), var(--accent)); transition: width 0.3s ease; }
 .fs-anchor-box {
   display: flex; align-items: flex-start; gap: 10px; text-align: left;
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
@@ -5107,7 +5126,7 @@ html.device-desktop #tab-goals .form-card, html.device-desktop #tab-future .form
 
   </div>
 
-  <script src="app.js?v=20261225bgplay01" defer></script>
+  <script src="app.js?v=20261225sync01" defer></script>
 
   <!-- 空输入轻提示：点击空输入的生成按钮时，在按钮旁弹出，3 秒自动消失，点击可关闭 -->
   <div id="inputNudge" class="input-nudge hidden" role="status" aria-live="polite">
