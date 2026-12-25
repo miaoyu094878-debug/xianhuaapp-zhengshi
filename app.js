@@ -5056,6 +5056,8 @@
   function renderSavedVoices() {
     var listEl = $('#svList');
     if (!listEl) return;
+    // My Voices 永远展开显示，避免被误收起后看不到已保存的语音
+    listEl.style.display = '';
     sortSavedVoices();
     listEl.innerHTML = '';
     if (!savedSession()) { listEl.appendChild(el('p', 'sv-empty', 'Sign in to keep your guided voices here.')); return; }
@@ -5428,15 +5430,7 @@
   }
 
   if ($('#fsSaveVoice')) $('#fsSaveVoice').addEventListener('click', saveCurrentVoice);
-  if ($('#svToggle')) {
-    $('#svToggle').addEventListener('click', function () {
-      var listEl = $('#svList');
-      if (!listEl) return;
-      var open = listEl.style.display !== 'none';
-      listEl.style.display = open ? 'none' : '';
-      this.textContent = open ? '▸' : '▾';
-    });
-  }
+  // My Voices 列表保持常显（不再提供收起开关）：进入页面就能看到下面所有已保存语音
 
   // Write a record row to any of the user's existing tables (best-effort).
   // Tables: affirm_favs, affirm_custom, wallpapers, visions. Empty-ops when signed out.
