@@ -3199,6 +3199,8 @@
     fsState.wholeStoryBuf = buf || null;
     fsState.wholeStoryKey = fsKey || null;
     fsState.wholeStoryVoice = $('#fsVoice') ? $('#fsVoice').value : '';
+    // 顺手存进本机缓存：以后在这台手机上播放这支语音无需再下载
+    cacheWholeStoryBuffer(buf, fsKey || fsState.lrKey);
     startFsAmbient(freq, FS_AMB_FADE_IN_SEC);
     fsState.isPlaying = true;
     fsState.playingKey = fsKey || null;
@@ -3885,6 +3887,12 @@
         var fresh = await refreshSession();
         if (fresh && fresh.access_token) r = await send(fresh.access_token);
       }
+      // 上传成功：顺手把这支语音存进本机缓存，之后在本机播放不用再下载
+      if (r.ok) {
+        try {
+          if (wav && wav.arrayBuffer) wav.arrayBuffer().then(function (ab) { audioCachePut(key, ab); }).catch(function () {});
+        } catch (e) {}
+      }
       return r.ok;
     } catch (e) { console.warn('uploadVoiceSession:', e); return false; }
   }
@@ -3894,6 +3902,180 @@
   function getFsAudioCtx() {
     return getFsAudioContext();
   }
+  // ── 本机音频缓存（IndexedDB）────────────────────────────────────────
+  // 语音一旦在这台手机上「保存」或「播放过」，WAV 原件就存在本机；
+  // 之后再点播放都从本机直接读（秒开、不耗流量），不再依赖网络下载。
+  // 这样即使切去别的 App、iOS 把网页的网络请求暂停，也不影响再次播放。
+  var AUDIO_IDB_NAME = 'alyema_audio_cache', AUDIO_IDB_STORE = 'audio';
+  var audioIdbPromise = null;
+  function openAudioIDB() {
+    if (audioIdbPromise) return audioIdbPromise;
+    audioIdbPromise = new Promise(function (resolve) {
+      try {
+        if (!window.indexedDB) { resolve(null); return; }
+        var req = indexedDB.open(AUDIO_IDB_NAME, 1);
+        req.onupgradeneeded = function () {
+          var db = req.result;
+          if (!db.objectStoreNames.contains(AUDIO_IDB_STORE)) db.createObjectStore(AUDIO_IDB_STORE);
+        };
+        req.onsuccess = function () { resolve(req.result); };
+        req.onerror = function () { resolve(null); };
+        req.onblocked = function () { resolve(null); };
+      } catch (e) { resolve(null); }
+    });
+    return audioIdbPromise;
+  }
+  function audioCacheGet(key) {
+    return openAudioIDB().then(function (db) {
+      if (!db || !key) return null;
+      return new Promise(function (resolve) {
+        try {
+          var req = db.transaction(AUDIO_IDB_STORE, 'readonly').objectStore(AUDIO_IDB_STORE).get(key);
+          req.onsuccess = function () { resolve(req.result || null); };
+          req.onerror = function () { resolve(null); };
+        } catch (e) { resolve(null); }
+      });
+    }).catch(function () { return null; });
+  }
+  function audioCachePut(key, arrayBuffer) {
+    if (!key || !arrayBuffer) return Promise.resolve(false);
+    return openAudioIDB().then(function (db) {
+      if (!db) return false;
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction(AUDIO_IDB_STORE, 'readwrite');
+          tx.objectStore(AUDIO_IDB_STORE).put(arrayBuffer, key);
+          tx.oncomplete = function () { resolve(true); };
+          tx.onerror = function () { resolve(false); };
+          tx.onabort = function () { resolve(false); };
+        } catch (e) { resolve(false); }
+      });
+    }).catch(function () { return false; });
+  }
+  function audioCacheDel(key) {
+    if (!key) return Promise.resolve();
+    return openAudioIDB().then(function (db) {
+      if (!db) return;
+      try { db.transaction(AUDIO_IDB_STORE, 'readwrite').objectStore(AUDIO_IDB_STORE).delete(key); } catch (e) {}
+    }).catch(function () {});
+  }
+  // 把整篇音频直接写入本机缓存（已有则跳过）：以后在这台手机上重播无需下载
+  function cacheWholeStoryBuffer(buf, key) {
+    if (!buf || !key) return;
+    try {
+      audioCacheGet(key).then(function (hit) {
+        if (hit) return;
+        try {
+          var wav = audioBufferToWav(buf);
+          if (wav && wav.arrayBuffer) {
+            wav.arrayBuffer().then(function (ab) { audioCachePut(key, ab); }).catch(function () {});
+          }
+        } catch (e) {}
+      }).catch(function () {});
+    } catch (e) {}
+  }
+  // 切到别的 App 时网页会被挂起：等回到前台再继续网络请求
+  function waitAppVisible() {
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') return Promise.resolve();
+    return new Promise(function (resolve) {
+      function check() {
+        if (document.visibilityState !== 'hidden') {
+          document.removeEventListener('visibilitychange', check);
+          document.removeEventListener('pageshow', check);
+          resolve();
+        }
+      }
+      document.addEventListener('visibilitychange', check);
+      document.addEventListener('pageshow', check);
+    });
+  }
+
+  // 断点续传下载 Storage 里的 WAV：
+  // 每次请求「从已下载的字节数到文件末尾」（HTTP Range）。iOS 切后台会暂停网页的网络请求，
+  // 这里会主动中断当前请求并记住已下载进度；回到网页后自动从断点继续，不用从头再下。
+  // hooks.onProgress(received, total)：进度（total 未知时等于 received）。
+  async function fetchStorageWavResumable(path, hooks) {
+    var cfg = supabaseCfg(), s = savedSession();
+    var url = cfg.url + '/storage/v1/object/' + LR_BUCKET + '/' + path;
+    var loaded = 0, total = 0, parts = [];
+    var token = s && s.access_token;
+    var failures = 0;
+    for (;;) {
+      await waitAppVisible();
+      var startLoaded = loaded;
+      var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      var abortedByHide = false;
+      function onVis() {
+        if (document.visibilityState === 'hidden' && ctrl) {
+          abortedByHide = true;
+          try { ctrl.abort(); } catch (e) {}
+        }
+      }
+      document.addEventListener('visibilitychange', onVis);
+      try {
+        var headers = { 'apikey': cfg.key };
+        if (token) headers['Authorization'] = 'Bearer ' + token;
+        if (loaded > 0) headers['Range'] = 'bytes=' + loaded + '-';
+        var opts = { headers: headers };
+        if (ctrl) opts.signal = ctrl.signal;
+        var res = await fetch(url, opts);
+        if (res.status === 401) {
+          var fresh = await refreshSession();
+          if (fresh && fresh.access_token) { token = fresh.access_token; continue; }
+          return { ok: false, status: 401, buf: null };
+        }
+        if (res.status === 416) break; // 已到文件末尾
+        if (res.status !== 200 && res.status !== 206) return { ok: false, status: res.status, buf: null };
+        if (loaded > 0 && res.status === 200) { loaded = 0; total = 0; parts = []; } // 服务器忽略 Range：从头重下
+        if (!total) {
+          if (res.status === 206) {
+            var cr = res.headers.get('content-range');
+            var m = cr && /\/(\d+)\s*$/.exec(cr);
+            if (m) total = parseInt(m[1], 10);
+          } else {
+            total = Number(res.headers.get('content-length')) || 0;
+          }
+        }
+        if (res.body && res.body.getReader) {
+          var reader = res.body.getReader();
+          for (;;) {
+            var step = await reader.read();
+            if (step.done) break;
+            parts.push(step.value);
+            loaded += step.value.length;
+            if (hooks && hooks.onProgress) { try { hooks.onProgress(loaded, total || loaded); } catch (e) {} }
+          }
+        } else {
+          var chunk = new Uint8Array(await res.arrayBuffer());
+          parts.push(chunk);
+          loaded += chunk.length;
+          if (hooks && hooks.onProgress) { try { hooks.onProgress(loaded, total || loaded); } catch (e) {} }
+        }
+        // 流没到文件末尾就被断开（total 已知但没收全）：带着进度继续请求剩余部分
+        if (total && loaded < total) {
+          failures = loaded > startLoaded ? 0 : failures + 1;
+          if (failures >= 4) return { ok: false, status: 0, networkError: true, buf: null };
+          continue;
+        }
+        break;
+      } catch (e) {
+        if (abortedByHide || (e && e.name === 'AbortError' && document.visibilityState === 'hidden')) {
+          // 因切后台被主动中断：进度已保留，回到前台后从断点继续
+          failures = loaded > startLoaded ? 0 : failures;
+          continue;
+        }
+        failures++;
+        if (failures >= 4) return { ok: false, status: 0, networkError: true, buf: null };
+        await new Promise(function (r) { setTimeout(r, 500 * failures); });
+      } finally {
+        document.removeEventListener('visibilitychange', onVis);
+      }
+    }
+    var out = new Uint8Array(loaded), off = 0;
+    for (var i = 0; i < parts.length; i++) { out.set(parts[i], off); off += parts[i].length; }
+    return { ok: true, status: 200, buf: out.buffer };
+  }
+
   // 边下载边回报进度（onProgress(received, total)），让首次播放有可见的状态提示。
   // 浏览器不支持流式读取时退回一次性读取，行为不变。
   async function readBodyWithProgress(res, onProgress) {
@@ -3915,27 +4097,51 @@
   // Download a cached full-story WAV and decode to AudioBuffer.
   // 返回 { buf, status, networkError, decodeError }，让调用方能区分「没这个文件」和「网络/解码失败」。
   // hooks.onProgress(received, total) 下载进度；hooks.onDecode() 下载完成、开始解码。
+  // 顺序：① 先查本机缓存（命中则零网络、秒开）；② 没命中才走断点续传下载，下完写入本机缓存。
   async function fetchVoiceSession(key, audioCtx, hooks) {
     hooks = hooks || {};
     var session = savedSession(), cfg = supabaseCfg();
     if (!session || !cfg.url || !cfg.key) return { buf: null, status: 0 };
     var uid_ = (session.user && session.user.id) || 'anon';
     var path = uid_ + '/' + key + '.wav';
-    try {
-      var res = await sbFetch('/storage/v1/object/' + LR_BUCKET + '/' + path, {});
-      if (!res.ok) return { buf: null, status: res.status };
-      var body = await readBodyWithProgress(res, hooks.onProgress);
-      var ab = body.buf;
-      if (hooks.onDecode) { try { hooks.onDecode(); } catch (e) {} }
-      var ctx = audioCtx || getFsAudioCtx();
-      if (!ctx) return { buf: null, status: res.status, decodeError: true };
-      try {
-        var buf = await ctx.decodeAudioData(ab);
+    var ctx = audioCtx || getFsAudioCtx();
+    function decodeToBuf(ab) {
+      if (!ctx) return Promise.resolve(null);
+      return Promise.resolve(ctx.decodeAudioData(ab)).then(function (buf) {
         normalizeVoiceLoudness(buf);
-        return { buf: buf, status: res.status };
+        return buf;
+      });
+    }
+    // ① 本机缓存
+    try {
+      var cached = await audioCacheGet(key);
+      if (cached) {
+        if (hooks.onDecode) { try { hooks.onDecode(); } catch (e) {} }
+        try {
+          var cbuf = await decodeToBuf(cached.slice ? cached.slice(0) : cached);
+          if (cbuf) return { buf: cbuf, status: 200, fromCache: true };
+        } catch (ce) {
+          console.warn('local audio cache decode failed, refetching:', ce);
+          audioCacheDel(key);
+        }
+      }
+    } catch (e) {}
+    // ② 网络（断点续传）
+    try {
+      var dl = await fetchStorageWavResumable(path, hooks);
+      if (!dl.ok) return { buf: null, status: dl.status || 0, networkError: !!dl.networkError };
+      var ab = dl.buf;
+      if (hooks.onDecode) { try { hooks.onDecode(); } catch (e) {} }
+      if (!ctx) return { buf: null, status: 200, decodeError: true };
+      try {
+        // 先缓存一份拷贝，再解码（decodeAudioData 会把传入的 buffer detach 掉）
+        audioCachePut(key, ab.slice(0));
+        var buf = await decodeToBuf(ab);
+        return { buf: buf, status: 200 };
       } catch (de) {
         console.warn('fetchVoiceSession decode failed:', de);
-        return { buf: null, status: res.status, decodeError: true };
+        audioCacheDel(key); // 坏文件不留在本机缓存里
+        return { buf: null, status: 200, decodeError: true };
       }
     } catch (e) { console.warn('fetchVoiceSession:', e); return { buf: null, status: 0, networkError: true }; }
   }
@@ -4577,6 +4783,7 @@
         delete svBufCache[row.storage_key];
         var ci = svBufOrder.indexOf(row.storage_key);
         if (ci !== -1) svBufOrder.splice(ci, 1);
+        audioCacheDel(row.storage_key); // 同时删掉本机缓存
       }
       renderSavedVoices();
       svToast('Deleted from My Voices');
