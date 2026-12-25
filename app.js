@@ -316,7 +316,8 @@
     btn.addEventListener('click', function () { goTab(btn.dataset.tab); });
   });
   function goTab(id) {
-    stopFutureAudio();
+    // 切模块不打断 Audio Studio 的播放：音频挂在 body 上的独立播放器里，后台继续播，
+    // 锁屏/控制中心也能继续暂停。真正需要停止时由「新目标 / 换语音 / 删语音」等动作自己调用。
     // Sub-pages of Affirmations keep the "Affirm" nav item highlighted.
     var navId = (id === 'tab-affirm-fav' || id === 'tab-affirm-own') ? 'tab-affirm' : id;
     var hasNav = false;
