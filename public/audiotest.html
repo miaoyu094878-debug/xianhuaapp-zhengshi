@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Audio Self-Test</title>
+<style>
+  body { margin: 0; padding: 20px 16px 60px; font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f5f2ee; color: #2b2b2b; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .card { background: #fff; border-radius: 14px; padding: 14px 14px 16px; margin-bottom: 14px; box-shadow: 0 1px 6px rgba(0,0,0,.08); }
+  button { display: block; width: 100%; padding: 13px 12px; margin: 8px 0 0; border: 0; border-radius: 12px; background: #6b4f8a; color: #fff; font-size: 16px; font-weight: 600; }
+  button.alt { background: #3f6b5a; }
+  button.alt2 { background: #8a5a3f; }
+  pre { margin: 10px 0 0; padding: 10px; background: #111; color: #b7f7c1; border-radius: 10px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; max-height: 46vh; overflow: auto; }
+  .hint { font-size: 13px; color: #666; margin: 6px 0 0; }
+  .row { font-size: 13px; color: #444; margin: 4px 0; }
+  b { color: #111; }
+</style>
+</head>
+<body>
+  <h1>Audio Self-Test</h1>
+  <div class="card">
+    <div class="row">UA: <b id="ua">-</b></div>
+    <div class="row">audioSession 支持: <b id="as">-</b></div>
+    <div class="hint">先确认手机音量开到一半以上；如果手机侧边静音开关处于静音，请先拨到响铃再点下面的按钮。</div>
+  </div>
+  <div class="card">
+    <button id="b1">① 默认采样率：点击直接响 1 秒（440Hz）</button>
+    <p class="hint">和最新代码相同：默认采样率 AudioContext，在点击的同一瞬间创建并恢复。</p>
+    <button id="b2" class="alt">② 对比旧写法：24000 采样率直接响 1 秒（440Hz）</button>
+    <p class="hint">旧代码用的写法。如果 ① 有声、② 没声，就是采样率问题。</p>
+    <button id="b3" class="alt2">③ 模拟正式播放：点击后等 400ms 再解码播放（330Hz 嘟一声）</button>
+    <p class="hint">先解锁音频引擎，再异步解码 WAV 后播放，模拟“生成/加载完再播放”。</p>
+  </div>
+  <pre id="log">点击上面的按钮开始，日志会显示在这里…</pre>
+<script>
+(function () {
+  var logEl = document.getElementById('log');
+  function log(s) {
+    var t = new Date().toTimeString().slice(0, 8);
+    logEl.textContent += '\n[' + t + '] ' + s;
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+  var ua = navigator.userAgent || '';
+  document.getElementById('ua').textContent = ua.slice(0, 120);
+  var hasAudioSession = false;
+  try {
+    if (navigator.audioSession) {
+      navigator.audioSession.type = 'playback';
+      hasAudioSession = true;
+    }
+  } catch (e) { log('audioSession 设置失败: ' + e); }
+  document.getElementById('as').textContent = hasAudioSession ? ('有，type=' + navigator.audioSession.type) : '没有（iOS 17 以下或非 Safari）';
+  log('页面已加载。audioSession=' + (hasAudioSession ? navigator.audioSession.type : 'N/A'));
+
+  // 1 个样本的静音解锁（和正式代码相同）
+  function unlock(ctx) {
+    try {
+      if (ctx.state !== 'running') {
+        var p = ctx.resume();
+        if (p && p.catch) p.catch(function (e) { log('resume reject: ' + (e && e.message || e)); });
+      }
+      var b = ctx.createBuffer(1, 1, ctx.sampleRate);
+      var s = ctx.createBufferSource();
+      s.buffer = b; s.connect(ctx.destination); s.start(0);
+    } catch (e) { log('unlock 异常: ' + e); }
+  }
+
+  function beep(ctx, freq, when, dur) {
+    var o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'sine'; o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.linearRampToValueAtTime(0.35, when + 0.03);
+    g.gain.setValueAtTime(0.35, when + dur - 0.06);
+    g.gain.linearRampToValueAtTime(0.0001, when + dur);
+    o.connect(g); g.connect(ctx.destination);
+    o.start(when); o.stop(when + dur + 0.02);
+    return o;
+  }
+
+  function describe(ctx, tag) {
+    var t0 = ctx.currentTime;
+    setTimeout(function () {
+      log(tag + ' → state=' + ctx.state + ', sampleRate=' + ctx.sampleRate + ', currentTime 走了 ' + (ctx.currentTime - t0).toFixed(2) + 's');
+    }, 500);
+  }
+
+  // ① 默认采样率
+  document.getElementById('b1').addEventListener('click', function () {
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      var ctx = new AC();
+      log('① 新建默认 AudioContext: state=' + ctx.state + ', sampleRate=' + ctx.sampleRate);
+      unlock(ctx);
+      var now = ctx.currentTime + 0.05;
+      var o = beep(ctx, 440, now, 1.0);
+      setTimeout(function () {
+        log('① 1 秒后 state=' + ctx.state + ', currentTime=' + ctx.currentTime.toFixed(2) + ', 应已听到 440Hz 嘟一声');
+      }, 1200);
+      describe(ctx, '①');
+    } catch (e) { log('① 异常: ' + e); }
+  });
+
+  // ② 24000 采样率（旧写法）
+  document.getElementById('b2').addEventListener('click', function () {
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      var ctx = null, err = '';
+      try { ctx = new AC({ sampleRate: 24000 }); } catch (e1) { err = 'new AC({24000}) 抛错: ' + e1; }
+      if (!ctx) { log('② ' + err); return; }
+      log('② 新建 24000 AudioContext: state=' + ctx.state + ', sampleRate=' + ctx.sampleRate);
+      unlock(ctx);
+      var now = ctx.currentTime + 0.05;
+      beep(ctx, 440, now, 1.0);
+      setTimeout(function () {
+        log('② 1 秒后 state=' + ctx.state + ', currentTime=' + ctx.currentTime.toFixed(2) + ', 应已听到 440Hz 嘟一声');
+      }, 1200);
+      describe(ctx, '②');
+    } catch (e) { log('② 异常: ' + e); }
+  });
+
+  // ③ 模拟正式播放：手势内解锁 → 400ms 后解码 WAV → 播放
+  var sharedCtx = null;
+  document.getElementById('b3').addEventListener('click', function () {
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!sharedCtx) {
+        sharedCtx = new AC();
+        log('③ 新建默认 AudioContext: state=' + sharedCtx.state + ', sampleRate=' + sharedCtx.sampleRate);
+      }
+      unlock(sharedCtx);
+      var ctx = sharedCtx;
+      setTimeout(function () {
+        try {
+          // 生成一个 24kHz 的 WAV（模拟 TTS 产出的原始采样率）然后解码播放
+          var sr = 24000, dur = 0.6, n = Math.floor(sr * dur);
+          var buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+          function ws(o, s) { for (var i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); }
+          ws(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); ws(8, 'WAVE'); ws(12, 'fmt ');
+          v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+          v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+          ws(36, 'data'); v.setUint32(40, n * 2, true);
+          for (var i = 0; i < n; i++) {
+            var env = Math.min(1, i / 600, (n - i) / 600);
+            v.setInt16(44 + i * 2, Math.sin(2 * Math.PI * 330 * i / sr) * 0.6 * env * 32767, true);
+          }
+          ctx.decodeAudioData(buf).then(function (audioBuf) {
+            log('③ 解码成功: length=' + audioBuf.length + ', sampleRate=' + audioBuf.sampleRate + ', ctx.state=' + ctx.state);
+            var src = ctx.createBufferSource();
+            src.buffer = audioBuf;
+            var g = ctx.createGain(); g.gain.value = 1;
+            src.connect(g); g.connect(ctx.destination);
+            src.start(ctx.currentTime + 0.05);
+            log('③ 已调用 source.start()，应听到约 0.6 秒 330Hz 嘟声');
+            describe(ctx, '③');
+          }).catch(function (e) {
+            log('③ 解码失败: ' + e);
+          });
+        } catch (e) { log('③ 延迟播放异常: ' + e); }
+      }, 400);
+    } catch (e) { log('③ 异常: ' + e); }
+  });
+})();
+</script>
+</body>
+</html>

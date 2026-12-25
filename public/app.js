@@ -1562,15 +1562,26 @@
   };
 
   // ── 音频引擎（全局唯一）──────────────────────────────────────────────
-  // iOS Safari 规定：AudioContext 必须在用户「手指触摸/点击」的同一瞬间创建并恢复；
-  // 等异步流程（生成 TTS、下载音频）结束之后再启动，会被系统挂起（suspended）：
-  // 动画照常播、文字照常跑，但完全没有声音（电脑 Chrome 规则宽松，所以电脑正常）。
-  // 方案：
-  //  ① 全局只保留一个 AudioContext，创建时优先 24000，不被支持就退回系统默认采样率；
-  //  ② 每次用户手势里顺手解锁（resume + 播 1 个样本的静音）；
-  //  ③ 真正起播前再检查一次状态，被挂起就 await resume（最多等 800ms），
-  //     被来电/切后台挂起后，下一次触摸会自动恢复。
+  // iOS Safari 上有三条规则会让「动画在播、没有声音」：
+  //  ① AudioContext 必须在用户手指触摸/点击的同一瞬间创建并恢复；异步流程（生成 TTS、
+  //     下载音频）结束之后再启动，会被系统挂起（suspended）→ 完全无声；
+  //  ② 指定非硬件采样率（如 24000）时，iPhone 上可能上下文正常创建但输出静音；
+  //     所以统一用系统默认采样率（iPhone 48000 / 桌面 44100 或 48000），
+  //     需要 24000 的 PCM 在 pcmToAudioBuffer 里重采样到引擎采样率；
+  //  ③ 默认网页音频会被 iPhone 侧边静音开关静音；iOS 17+ 可声明为 playback
+  //     （媒体播放类），打开静音开关也能出声。
+  // 方案：全局唯一 AudioContext（默认采样率）+ 每次手势解锁 + 起播前检查/恢复。
+  function claimPlaybackAudioSession() {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.audioSession) {
+        navigator.audioSession.type = 'playback';
+      }
+    } catch (e) {}
+  }
+  claimPlaybackAudioSession();
+
   function getFsAudioContext() {
+    claimPlaybackAudioSession();
     if (fsState.audioCtx && fsState.audioCtx.state !== 'closed') {
       if (fsState.audioCtx.state === 'suspended') {
         try { fsState.audioCtx.resume().catch(function () {}); } catch (e) {}
@@ -1580,12 +1591,7 @@
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
     var ctx = null;
-    try {
-      ctx = new AC({ sampleRate: 24000 });
-    } catch (e1) {
-      // 部分 iPhone 机型/系统版本不支持指定 24000 采样率：退回设备默认采样率
-      try { ctx = new AC(); } catch (e2) { ctx = null; }
-    }
+    try { ctx = new AC(); } catch (e) { ctx = null; }
     if (!ctx) return null;
     fsState.audioCtx = ctx;
     try {
@@ -2308,7 +2314,26 @@
       for (var j = 0; j < int16.length; j++) {
         float32[j] = int16[j] / 32768.0;
       }
-      var audioBuf = ctx.createBuffer(1, float32.length, sampleRate || 24000);
+      var srcRate = sampleRate || 24000;
+      var outRate = (ctx && ctx.sampleRate) || srcRate;
+      // 引擎采样率默认是设备默认（iPhone 48000 / 桌面 44100 或 48000）。
+      // 把 TTS 的 24000 采样 PCM 线性重采样到引擎采样率，避免 iPhone 上
+      // 「缓冲区采样率与硬件不一致」可能导致的无声或变调。
+      if (outRate !== srcRate && float32.length) {
+        var ratio = srcRate / outRate;
+        var outLen = Math.max(1, Math.round(float32.length / ratio));
+        var res = new Float32Array(outLen);
+        for (var k = 0; k < outLen; k++) {
+          var pos = k * ratio;
+          var i0 = Math.floor(pos);
+          var frac = pos - i0;
+          var s0 = float32[i0] || 0;
+          var s1 = (i0 + 1 < float32.length) ? float32[i0 + 1] : s0;
+          res[k] = s0 + (s1 - s0) * frac;
+        }
+        float32 = res;
+      }
+      var audioBuf = ctx.createBuffer(1, float32.length, outRate);
       audioBuf.copyToChannel(float32, 0, 0);
       return audioBuf;
     } catch (e) {
@@ -3826,7 +3851,11 @@
   }
   // Encode an AudioBuffer to a 16-bit PCM WAV Blob
   function audioBufferToWav(buf) {
-    var ch = buf.numberOfChannels, sr = buf.sampleRate, len = buf.length;
+    var ch = buf.numberOfChannels, srcSr = buf.sampleRate, srcLen = buf.length;
+    // 音频引擎已改用设备默认采样率（48k/44.1k），上传/本机缓存前压回 24000Hz：
+    // 文件体积与下载耗时保持和以前一致（3 分钟约 8.6MB），也兼容旧播放端。
+    var sr = srcSr > 24000 ? 24000 : srcSr;
+    var len = (sr === srcSr) ? srcLen : Math.max(1, Math.round(srcLen * sr / srcSr));
     var numSamples = len * ch, buffer = new ArrayBuffer(44 + numSamples * 2), view = new DataView(buffer);
     function writeString(offset, str) {
       for (var i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
@@ -3839,10 +3868,24 @@
     var offset = 44;
     for (var i = 0; i < ch; i++) {
       var data = buf.getChannelData(i);
-      for (var j = 0; j < data.length; j++) {
-        var s = Math.max(-1, Math.min(1, data[j]));
-        view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
-        offset += 2;
+      if (sr === srcSr) {
+        for (var j = 0; j < len; j++) {
+          var s = Math.max(-1, Math.min(1, data[j]));
+          view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+          offset += 2;
+        }
+      } else {
+        var ratio = srcSr / sr;
+        for (var k = 0; k < len; k++) {
+          var a = Math.floor(k * ratio), b = Math.min(srcLen, Math.floor((k + 1) * ratio));
+          if (b <= a) b = a + 1;
+          var sum = 0, cnt = 0;
+          for (var q = a; q < b && q < srcLen; q++) { sum += data[q]; cnt++; }
+          var s2 = cnt ? sum / cnt : 0;
+          s2 = Math.max(-1, Math.min(1, s2));
+          view.setInt16(offset, s2 < 0 ? s2 * 0x8000 : s2 * 0x7FFF, true);
+          offset += 2;
+        }
       }
     }
     return new Blob([buffer], { type: 'audio/wav' });
