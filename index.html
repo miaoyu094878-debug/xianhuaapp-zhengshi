@@ -3320,6 +3320,25 @@ html.device-desktop #tab-goals .form-card, html.device-desktop #tab-future .form
 .fs-sync-count { font-size: 11px; color: var(--text-soft); opacity: 0.72; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .fs-sync-bar { flex: 1; height: 3px; border-radius: 99px; background: color-mix(in srgb, var(--text-soft) 16%, transparent); overflow: hidden; }
 .fs-sync-bar > i { display: block; height: 100%; width: 0%; border-radius: 99px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 55%, transparent), var(--accent)); transition: width 0.3s ease; }
+/* 可拖动播放进度条：手动拉进度跳转任意位置 */
+.fs-seek { display: flex; align-items: center; gap: 10px; margin: -4px 2px 16px; }
+.fs-seek-time { font-size: 11px; color: var(--text-soft); min-width: 36px; text-align: center; font-variant-numeric: tabular-nums; }
+.fs-seek-range {
+  -webkit-appearance: none; appearance: none; flex: 1; height: 28px; margin: 0; padding: 0;
+  background: transparent; cursor: pointer; touch-action: none;
+}
+.fs-seek-range::-webkit-slider-runnable-track {
+  height: 5px; border-radius: 99px;
+  background: linear-gradient(90deg, var(--accent) 0%, var(--accent) var(--seek-pct, 0%), color-mix(in srgb, var(--text-soft) 18%, transparent) var(--seek-pct, 0%), color-mix(in srgb, var(--text-soft) 18%, transparent) 100%);
+}
+.fs-seek-range::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; width: 18px; height: 18px; margin-top: -6.5px;
+  border-radius: 50%; background: var(--accent); border: 2px solid var(--surface, #fff);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.fs-seek-range::-moz-range-track { height: 5px; border-radius: 99px; background: color-mix(in srgb, var(--text-soft) 18%, transparent); }
+.fs-seek-range::-moz-range-progress { height: 5px; border-radius: 99px; background: var(--accent); }
+.fs-seek-range::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: var(--accent); border: 2px solid var(--surface, #fff); }
 .fs-anchor-box {
   display: flex; align-items: flex-start; gap: 10px; text-align: left;
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
@@ -3808,6 +3827,13 @@ html.device-desktop #tab-goals .form-card, html.device-desktop #tab-future .form
           <!-- Story Text (Karaoke / Highlighted Paragraphs) -->
           <div class="fs-story-card" id="fsStoryCard">
             <div id="fsStoryBody"></div>
+          </div>
+
+          <!-- 可拖动播放进度条：手动拉进度跳转 -->
+          <div class="fs-seek" id="fsSeekWrap">
+            <span class="fs-seek-time" id="fsSeekCur">0:00</span>
+            <input type="range" class="fs-seek-range" id="fsSeek" min="0" max="1000" step="1" value="0" aria-label="Playback progress">
+            <span class="fs-seek-time" id="fsSeekDur">0:00</span>
           </div>
 
           <!-- Sensory Anchor Box -->
@@ -5125,7 +5151,7 @@ html.device-desktop #tab-goals .form-card, html.device-desktop #tab-future .form
 
   </div>
 
-  <script src="app.js?v=20261225bg03" defer></script>
+  <script src="app.js?v=20261225bg04" defer></script>
 
   <!-- 空输入轻提示：点击空输入的生成按钮时，在按钮旁弹出，3 秒自动消失，点击可关闭 -->
   <div id="inputNudge" class="input-nudge hidden" role="status" aria-live="polite">
