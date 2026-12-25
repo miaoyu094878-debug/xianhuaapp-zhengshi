@@ -1566,7 +1566,13 @@
     bgUnlocked: false,
     bgCacheBuf: null,
     bgCacheGain: null,
-    bgCacheUrl: null
+    bgCacheUrl: null,
+    // 逐句同步字幕：播放时只显示当前一句，随音频进度自动切换
+    sync: { active: false, first: 0, last: 0, idx: -1, clock: null, timer: null },
+    syncSegs: null,
+    syncRanges: null,
+    syncSig: null,
+    syncTotalW: 1
   };
 
   // ── 音频引擎（全局唯一）──────────────────────────────────────────────
@@ -2464,6 +2470,7 @@
       if (playBtn) playBtn.textContent = 'Narrate';
       if (orbPlay) orbPlay.classList.remove('playing');
       if (stage) stage.classList.remove('is-playing');
+      endStorySync();
     }
     updateSvPlayingUI();
   }
@@ -2474,10 +2481,213 @@
     pEls.forEach(function (p, i) {
       var active = (i === idx);
       p.classList.toggle('current-reading', active);
-      if (active) {
+      if (active && !(fsState.sync && fsState.sync.active)) {
         p.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
     });
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // 逐句同步字幕（Karaoke focus）
+  // 播放时把整篇文案收成「当前这一句」：素材按句（过长再按逗号）切分，
+  // 按字符权重估算每句在整段录音中的起止时间；每 100ms 读取真实播放进度
+  // （媒体元素 currentTime 或 Web Audio 时钟），只显示当前一句并带进度条。
+  // 暂停/停止/播完后自动恢复整篇文案，并把最后读到的段落保持高亮。
+  // ══════════════════════════════════════════════════════════
+  function speechWeight(s) {
+    var cjk = (s.match(/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) || []).length;
+    var rest = s.replace(/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/g, ' ');
+    var words = (rest.match(/[A-Za-z0-9]+(?:['’][A-Za-z]+)?/g) || []).length;
+    return Math.max(1, cjk + words * 1.5);
+  }
+
+  function splitStorySentences(text) {
+    var chars = Array.from(text), out = [], cur = '';
+    for (var i = 0; i < chars.length; i++) {
+      var ch = chars[i];
+      cur += ch;
+      var end = '。！？!?…；;'.indexOf(ch) !== -1;
+      if (!end && ch === '.') {
+        var prev = i > 0 ? chars[i - 1] : '';
+        var nxt = i + 1 < chars.length ? chars[i + 1] : '';
+        // 英文句号只在后面是空白/引号/结尾时断句；避开小数、缩写（Mr. / U.S.）
+        end = !/\d/.test(prev) && (nxt === '' || /[\s"'”’)\]】]/.test(nxt));
+        if (end && /[A-Za-z]/.test(prev) && /[A-Za-z]/.test(nxt)) end = false;
+        if (end) {
+          var wm = cur.slice(0, -1).match(/([A-Za-z]+)$/);
+          var w = wm ? wm[1] : '';
+          if (/^(mr|mrs|ms|dr|prof|st|sr|jr|vs|etc|eg|ie|no|fig|approx)$/i.test(w)) end = false;
+          if (w.length === 1 && w === w.toUpperCase()) end = false; // 缩写字母（U.S.）
+        }
+      }
+      if (end) {
+        var tail = '。！？!?…；;”’"\'」』）)]】';
+        while (i + 1 < chars.length && tail.indexOf(chars[i + 1]) !== -1) { cur += chars[++i]; }
+        if (cur.trim()) out.push(cur.trim());
+        cur = '';
+      }
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out.length ? out : [text];
+  }
+
+  function splitLongStorySentence(sent) {
+    if (speechWeight(sent) <= 34) return [sent];
+    var parts = sent.match(/[^，,、：:]+[，,、：:]?\s*/g) || [sent];
+    var out = [], cur = '';
+    parts.forEach(function (p) {
+      if (!p || !p.trim()) return;
+      if (cur && speechWeight(cur + p) > 34) { out.push(cur.trim()); cur = p; }
+      else cur += p;
+    });
+    if (cur.trim()) out.push(cur.trim());
+    return out.length ? out : [sent];
+  }
+
+  function buildStorySyncSegments(paragraphs) {
+    var segs = [], total = 0, ranges = {};
+    (paragraphs || []).forEach(function (para, pIdx) {
+      var text = String(para || '').trim();
+      if (!text) return;
+      var chunks = [];
+      splitStorySentences(text).forEach(function (sent) {
+        splitLongStorySentence(sent).forEach(function (c) { if (c && c.trim()) chunks.push(c.trim()); });
+      });
+      if (!chunks.length) chunks = [text];
+      chunks.forEach(function (c, ci) {
+        var w = speechWeight(c) + (/[。！？!?…；;.]$/.test(c) ? 1.5 : 0.6);
+        if (ci === chunks.length - 1) w += 2.5; // 段落之间的换气停顿
+        var startW = total;
+        total += w;
+        segs.push({ text: c, paraIdx: pIdx, w: w, startW: startW, endW: total });
+      });
+    });
+    segs.forEach(function (s, i) {
+      if (!ranges[s.paraIdx]) ranges[s.paraIdx] = { first: i, last: i };
+      else ranges[s.paraIdx].last = i;
+    });
+    fsState.syncRanges = ranges;
+    return segs;
+  }
+
+  function ensureSyncSegments() {
+    var paras = fsState.paragraphs || [];
+    var sig = paras.join('\u241E');
+    if (fsState.syncSig === sig && fsState.syncSegs) return fsState.syncSegs;
+    fsState.syncSig = sig;
+    fsState.syncSegs = buildStorySyncSegments(paras);
+    fsState.syncTotalW = fsState.syncSegs.length ? fsState.syncSegs[fsState.syncSegs.length - 1].endW : 1;
+    return fsState.syncSegs;
+  }
+
+  function ensureSyncDom() {
+    var card = $('#fsStoryCard');
+    if (!card || document.getElementById('fsStorySync')) return;
+    var box = document.createElement('div');
+    box.id = 'fsStorySync';
+    box.className = 'fs-story-sync';
+    box.setAttribute('aria-live', 'polite');
+    box.innerHTML = '<div class="fs-sync-text" id="fsStorySyncText"></div>' +
+      '<div class="fs-sync-meta"><span class="fs-sync-count" id="fsStorySyncCount"></span>' +
+      '<span class="fs-sync-bar"><i id="fsStorySyncBar"></i></span></div>';
+    card.insertBefore(box, card.firstChild);
+  }
+
+  function bgStoryClock() {
+    var a = fsState.bgAudio;
+    if (!a || !isFinite(a.duration) || a.duration <= 0) return null;
+    return { elapsed: a.currentTime || 0, duration: a.duration };
+  }
+
+  function showSyncSegment(idx, force) {
+    ensureSyncDom();
+    var S = fsState.sync, segs = fsState.syncSegs;
+    if (!segs || !segs.length) return;
+    if (idx < 0) idx = 0;
+    if (idx >= segs.length) idx = segs.length - 1;
+    if (!force && idx === S.idx) return;
+    S.idx = idx;
+    var seg = segs[idx];
+    var txtEl = document.getElementById('fsStorySyncText');
+    if (txtEl && (force || txtEl.textContent !== seg.text)) {
+      txtEl.textContent = seg.text;
+      txtEl.classList.remove('enter');
+      void txtEl.offsetWidth;
+      txtEl.classList.add('enter');
+    }
+    var countEl = document.getElementById('fsStorySyncCount');
+    if (countEl) countEl.textContent = (idx + 1) + ' / ' + segs.length;
+    var barEl = document.getElementById('fsStorySyncBar');
+    if (barEl) barEl.style.width = Math.round(seg.endW / (fsState.syncTotalW || 1) * 100) + '%';
+    var pEls = $$('#fsStoryBody .fs-story-p');
+    pEls.forEach(function (p, i) { p.classList.toggle('current-reading', i === seg.paraIdx); });
+  }
+
+  function tickStorySync() {
+    var S = fsState.sync;
+    if (!S.active || !S.clock) return;
+    var c = null;
+    try { c = S.clock(); } catch (e) { c = null; }
+    if (!c || !(c.duration > 0) || !(c.elapsed >= 0)) return;
+    var segs = fsState.syncSegs;
+    if (!segs || !segs.length) return;
+    var f = c.elapsed / c.duration;
+    if (f < 0) f = 0;
+    if (f > 1) f = 1;
+    var first = Math.max(0, Math.min(S.first, segs.length - 1));
+    var last = Math.max(first, Math.min(S.last, segs.length - 1));
+    var wStart = segs[first].startW, wEnd = segs[last].endW;
+    var target = wStart + (wEnd - wStart) * f;
+    var idx = first;
+    for (var i = first; i <= last; i++) {
+      idx = i;
+      if (target < segs[i].endW) break;
+    }
+    if (idx !== S.idx) showSyncSegment(idx, false);
+  }
+
+  function startStorySync(opts) {
+    var segs = ensureSyncSegments();
+    if (!segs || !segs.length) return;
+    ensureSyncDom();
+    var S = fsState.sync;
+    if (S.timer) { clearInterval(S.timer); S.timer = null; }
+    var first = Math.max(0, Math.min(opts.first || 0, segs.length - 1));
+    var last = Math.max(first, Math.min(typeof opts.last === 'number' ? opts.last : segs.length - 1, segs.length - 1));
+    S.active = true;
+    S.first = first;
+    S.last = last;
+    S.clock = opts.clock || null;
+    S.idx = -1;
+    var card = $('#fsStoryCard');
+    if (card) card.classList.add('sync-on');
+    showSyncSegment(first, true);
+    tickStorySync();
+    S.timer = setInterval(tickStorySync, 100);
+  }
+
+  function startParaScopeSync(pIdx, clockFn) {
+    var segs = ensureSyncSegments();
+    var r = fsState.syncRanges && fsState.syncRanges[pIdx];
+    if (!segs.length || !r) return;
+    startStorySync({ first: r.first, last: r.last, clock: clockFn || null });
+  }
+
+  function endStorySync() {
+    var S = fsState.sync;
+    if (!S) return;
+    if (S.timer) { clearInterval(S.timer); S.timer = null; }
+    S.active = false;
+    S.clock = null;
+    var card = $('#fsStoryCard');
+    if (card) card.classList.remove('sync-on');
+  }
+
+  // Web Speech 兜底：无真实音频时钟，按字数估算朗读时长来推进逐句字幕
+  function estimateSpeechDuration(text, speed) {
+    var w = speechWeight(text || '') || 10;
+    if (!(speed > 0)) speed = 1;
+    return Math.max(1.2, (w / 4.0) / speed);
   }
 
   // ══════════════════════════════════════════════════════════
@@ -2859,6 +3069,8 @@
     // Start ambient healing frequency immediately (2s prelude before the voice)
     var freq = $('#fsFreq') ? $('#fsFreq').value : '528';
     startFsAmbient(freq, FS_AMB_FADE_IN_SEC);
+    // 逐段播放也进入逐句字幕：先显示起始段的第一句，音频真正开始后由 speakParagraph 接管时钟
+    startParaScopeSync(idx, null);
 
     var badge = $('#fsVoiceStatusBadge');
     if (badge) {
@@ -3017,6 +3229,11 @@
         }, 500);
       };
 
+      var paraStartAt = fsState.audioCtx.currentTime;
+      startParaScopeSync(pIdx, function () {
+        return { elapsed: Math.max(0, (fsState.audioCtx.currentTime - paraStartAt) * speedVal), duration: audioBuf.duration };
+      });
+
       source.start(0);
     }
 
@@ -3092,6 +3309,13 @@
       }
 
       highlightParagraph(idx);
+      // 本地系统语音没有音频时钟：按字数估算朗读时长推进逐句字幕
+      var wsStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      var wsEst = estimateSpeechDuration(paragraphs[idx], speed);
+      startParaScopeSync(idx, function () {
+        var now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        return { elapsed: Math.max(0, (now - wsStart) / 1000), duration: wsEst };
+      });
       var text = paragraphs[idx];
       var u = new SpeechSynthesisUtterance(text);
       u.rate = speed;
@@ -3333,7 +3557,11 @@
     fsState.isPlaying = true;
     fsState.playingKey = fsKey || null;
     updateFsPlaybackUI(true);
-    $('#fsStoryBody').querySelectorAll('.fs-story-p').forEach(function (el) { el.classList.add('lit'); });
+    // 进入逐句同步模式：播放期间只显示当前一句，随音频进度自动切换
+    var allSegs = ensureSyncSegments();
+    if (allSegs.length) {
+      startStorySync({ first: 0, last: allSegs.length - 1, clock: bgStoryClock });
+    }
 
     getFsAudioCtx();
 
@@ -3454,7 +3682,18 @@
         if (badge) badge.textContent = '✨ Narration complete (click to replay)';
       }, 3000);
     };
-    source.start(ctx.currentTime + FS_AMB_PRELUDE_MS / 1000);
+    var startAt = ctx.currentTime + FS_AMB_PRELUDE_MS / 1000;
+    source.start(startAt);
+    // 逐句字幕时钟：按 Web Audio 播放头换算已播时长（受倍速影响）
+    var waClock = function () {
+      return { elapsed: Math.max(0, (ctx.currentTime - startAt) * speedVal), duration: buf.duration };
+    };
+    if (fsState.sync.active) {
+      fsState.sync.clock = waClock;
+    } else {
+      var segs = ensureSyncSegments();
+      if (segs.length) startStorySync({ first: 0, last: segs.length - 1, clock: waClock });
+    }
   }
 
   // 空输入轻提示：按钮平时保持可点，只有点击时才拦截，并在按钮旁弹出提示（3 秒自动消失，点击可关闭）
